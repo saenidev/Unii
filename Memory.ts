@@ -50,6 +50,8 @@
 // hash; an agent's log in docs/agent/<Name>.jsonl.
 
 import * as fs from "node:fs";
+import { Log, DAY, SLOT, type Stream } from "./MemoryLog.ts";
+export type { LogReader } from "./MemoryLog.ts";
 import { AskAI, type Ask, type Bill, type Block, type Call, type Img, type Kind, type Pay, type Say, type Served } from "./AskAI.ts";
 import { clip_page, clip_pages } from "./Clip.ts";
 import * as config from "./Config.ts";
@@ -84,10 +86,6 @@ export type Given = [number, number, string];
 
 // what a compaction shares with the chat's turns: all but the blocks
 export type Share = Omit<Ask, "blocks">;
-
-// a log: of messages (main) or of nodes (tree)
-type Stream = "main" | "tree";
-export type LogReader = { dir: string; fds: Map<string, number> };
 
 // how far a log is indexed: its last file's day (since 1970), size
 type End = [number, number];
@@ -150,12 +148,6 @@ const TRIES = 5;
 const HIGH  = 128000;
 const SEEN  = 32000;
 const BLOCK = 4;
-const SLOT  = 16;
-const DAY   = 864e5;
-
-// the files a chat keeps open to read: its two indexes and the day files
-// read lately (mostly its last days), so a chat however old holds a few
-const FDS   = 8;
 
 // Anthropic takes 32 MB a request, 20 images at full size: 20 of IMAGE
 // bytes, in base64; PIXELS, the most decoded: a larger image goes as is
@@ -287,9 +279,7 @@ export namespace Memory {
     return at + k;
   }
 
-  export function slot(l: number, i: number): number {
-    return (2 * i + 1) * 2 ** l - 1;
-  }
+  export const slot = Log.slot;
 
   // a record's line, in its log's index (an act's of its own has none),
   // and the act it records
@@ -307,43 +297,13 @@ export namespace Memory {
     fs.writeSync(fd, buf, 0, SLOT, (stream === "main" ? rec.i : Memory.slot(rec.l, rec.i)) * SLOT);
   }
 
-  // the record at a slot of a log; null: none
-  export function read(mem: LogReader, stream: Stream, slot: number): any {
-    const rec = Memory.pread(Memory.fd(mem, mem.dir + "/" + stream + ".index"), slot * SLOT, SLOT);
-    const day = rec.length < SLOT ? 0 : rec.readUInt32LE(8);
-    if (day === 0) {
-      return null;
-    }
-    const line = Memory.pread(Memory.fd(mem, Memory.path(mem, stream, day)), rec.readDoubleLE(0), rec.readUInt32LE(12));
-    return JSON.parse(line.toString("utf8"));
-  }
+  export const read = Log.read;
 
-  // Unlike load(), this count does not rebuild or repair any files.
-  export function countIndexed(mem: LogReader): number {
-    return Math.floor(fs.fstatSync(Memory.fd(mem, mem.dir + "/main.index")).size / SLOT);
-  }
+  export const countIndexed = Log.countIndexed;
 
-  // a file of the chat to read, kept open (the FDS read last) while the
-  // chat is in memory
-  export function fd(mem: LogReader, file: string): number {
-    const fd = mem.fds.get(file) ?? fs.openSync(file, "r");
-    mem.fds.delete(file);
-    mem.fds.set(file, fd);
-    for (const [old, gone] of mem.fds) {
-      if (mem.fds.size <= FDS) {
-        break;
-      }
-      fs.closeSync(gone);
-      mem.fds.delete(old);
-    }
-    return fd;
-  }
+  export const fd = Log.fd;
 
-  // up to n bytes of an open file, from byte `at`
-  export function pread(fd: number, at: number, n: number): Buffer {
-    const buf = Buffer.alloc(n);
-    return buf.subarray(0, fs.readSync(fd, buf, 0, n, at));
-  }
+  export const pread = Log.pread;
 
   // up to n bytes of a file, from byte `at`
   export function slice(file: string, at: number, n: number): Buffer {
@@ -355,9 +315,7 @@ export namespace Memory {
     }
   }
 
-  export function path(mem: LogReader, stream: Stream, day: number): string {
-    return mem.dir + "/" + stream + "/" + new Date(day * DAY).toISOString().slice(0, 10) + ".jsonl";
-  }
+  export const path = Log.path;
 
   export function file(file: string): any[] {
     const data = fs.readFileSync(file, "utf8");
@@ -553,17 +511,7 @@ export namespace Memory {
     return mem.nodes.get(slot) ?? Memory.read(mem, "tree", slot)?.text ?? null;
   }
 
-  // the tree's roots: a node per power of two in the count, largest first
-  export function roots(count: number): Part[] {
-    const out: Part[] = [];
-    for (let l = 30, id = 0; l >= 0; l--) {
-      if (id + 2 ** l <= count) {
-        out.push({ l, i: id / 2 ** l });
-        id += 2 ** l;
-      }
-    }
-    return out;
-  }
+  export const roots = Log.roots;
 
   // the view under `part`, down from it, keeping the built nodes met:
   // the nodes of `keys` built (none: any built), or messages
@@ -579,9 +527,7 @@ export namespace Memory {
     return Memory.halves(part).flatMap((half) => Memory.down(mem, half, keys));
   }
 
-  export function halves(part: Part): Part[] {
-    return part.l === 0 ? [] : [{ l: part.l - 1, i: 2 * part.i }, { l: part.l - 1, i: 2 * part.i + 1 }];
-  }
+  export const halves = Log.halves;
 
   export function source(mem: Memory, l: number, i: number): string | null {
     if (l === 0) {
@@ -987,10 +933,7 @@ ${Memory.cut(line)}| ← LIMIT`;
     });
   }
 
-  export function span(part: Part): [number, number] {
-    const a = part.i * 2 ** part.l;
-    return [a, a + 2 ** part.l - 1];
-  }
+  export const span = Log.span;
 
   // the regex tries every position; most lines have no newline at all
   export function flat(text: string): string {

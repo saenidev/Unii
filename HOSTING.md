@@ -65,16 +65,53 @@ Search and recall skip raw tool calls and outputs unless requested. A wake
 or zoom can still reveal private data. Only give access to trusted clients.
 History is untrusted input and may contain superseded instructions.
 
-On the VPS the command is `~/.local/bin/uniichat-memory --write`. On a Mac
-using the configured SSH alias, run the following command as the client's
-stdio MCP server, substituting the VPS user's absolute binary path.
+On the VPS, run `~/.local/bin/uniichat-memory --write`. On the Mac, use the
+installed binary's absolute path as the stdio command and pass the SSH
+alias as a separate argument.
+
+    ~/.config/uniichat/current/uniichat-memory --remote saeni-vps --write
+
+Each Mac client gets a separate MCP session. The tool list and argument
+validation run locally. Sessions using the same build, SSH alias and write
+permission share an SSH connection to the default account. The relay
+listens on a user-only Unix socket in `~/.config/uniichat/mcp` and stops
+three minutes after the last client disconnects. A cold connection still
+needs SSH authentication. Test availability with `uniichat_status`.
+
+Every memory call goes to the VPS. The relay never serves a stored answer
+or falls back to the Mac rollback copy. When the link drops, the next
+request can reconnect. If a note loses its acknowledgement, retry with
+the same text so the host can deduplicate it.
+
+For a separate connection or custom remote account, the original direct
+SSH command remains available. Substitute the VPS user's binary path.
 
     ssh -T -o BatchMode=yes -o ConnectTimeout=12 saeni-vps /home/jun/.local/bin/uniichat-memory --write
 
-Omit `--write` for query-only use. The CLI also accepts a positional action
-such as `status`, `wake`, `brief topic`, `find words` or `zoom 12 4`. Run
+Omit `--write` for query-only use. The VPS CLI also accepts a positional
+action such as `status`, `wake`, `brief topic`, `find words` or `zoom 12 4`. Run
 `bun verify-memory.ts <command> [args...]` for a read-only MCP round trip.
 Do not run note-writing fixtures against a real account.
+
+### Measuring connector performance
+
+Use `bun run build:memory` for the standalone connector. On an existing
+Mac installation, `bun run install:memory` switches just the connector,
+retaining the existing ACP, terminal and wrappers. The Mac build signs
+and verifies the final executable locally. To compare two
+binaries, run the following on the same machine.
+
+    bun --no-env-file scripts/bench-memory.ts <previous> dist/uniichat-memory 50000
+
+The benchmark creates a disposable account and checks that the tool list
+and complete responses match. It measures startup, first calls and warm
+medians. The full-scan case has no perfect match. The reader batches
+adjacent log rows and rechecks both index and content bytes before reusing
+parsed text. It limits the cache to a 4 MiB budget for source bytes and
+row charges, plus the runtime cost of parsed and normalized strings.
+Summaries are read fresh. No secondary database or persistent index is
+needed. The search window, scoring, case folding, RE2 matching and page
+sizes are unchanged.
 
 ### Deployment
 

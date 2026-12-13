@@ -4,8 +4,10 @@
   "private": true,
   "scripts": {
     "test": "bun test --isolate",
-    "build": "bun run web && mkdir -p dist && cd dist && bun build --compile ../T3.ts --outfile uniichat-t3 && bun build --compile ../Term.ts --outfile unii && bun build --compile ../MemoryMcp.ts --outfile uniichat-memory",
-    "memory:mcp": "bun --no-env-file MemoryMcp.ts",
+    "build": "bun run web && bun run build:memory && cd dist && bun build --compile ../T3.ts --outfile uniichat-t3 && bun build --compile ../Term.ts --outfile unii",
+    "build:memory": "bun --no-env-file scripts/build-memory.ts",
+    "install:memory": "bun run build:memory && bun --no-env-file Install.ts --memory-only",
+    "memory:mcp": "bun --no-env-file MemoryCli.ts",
     "install:t3": "bun run build && bun --no-env-file Install.ts",
     "check": "bun run typecheck && bun run test && bun run build",
     "acp": "bun --no-env-file T3.ts --acp",
