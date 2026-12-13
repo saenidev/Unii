@@ -613,7 +613,12 @@ export namespace Chat {
     }
     const msgs = (chat.sent = chat.wait.splice(0));
     const says = msgs.filter((m) => m.end > from).map((m) => Memory.say(mem, Math.max(m.id, from), m.end));
-    const view = viewForTurn?.blocks(from) ?? Memory.view(mem, from);
+    // A late steer may have arrived before the last tool result or reply.
+    // Keep that work visible to the next call without repeating its input.
+    const inputIds = new Set<number>();
+    if (viewForTurn) for (const msg of msgs)
+      for (let i = Math.max(from, msg.id); i < msg.end; i++) inputIds.add(i);
+    const view = viewForTurn?.blocks(mem.count, inputIds) ?? Memory.view(mem, from);
     const text = says.map((say) => say.text).join("\n\n");
     const imgs = says.flatMap((say) => say.imgs);
     const server = Tools.at(chat.tools, "main");
@@ -624,7 +629,7 @@ export namespace Chat {
       ...focusBlock(mem, text, { project: chat.project, thread: viewForTurn?.session, before: from, visible: viewForTurn?.visible }),
       ...(chat.clientContext ? [{ text: chat.clientContext + "\n\n", mark: false }] : []),
       { text: HEAD + text, mark: true }];
-    const ask = { ...Chat.share(chat), searches: SEARCHES, server, blocks, imgs, bill };
+    const ask = { ...Chat.share(chat), liveSteering: !!viewForTurn, searches: SEARCHES, server, blocks, imgs, bill };
     chat.model = chat.pick.model;
     chat.asked = true;
     chat.open = 0;

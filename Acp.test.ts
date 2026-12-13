@@ -134,3 +134,85 @@ test("only capable Mac relays receive a combined request and old relays still ne
   expect((await work).text).toBe("client file");
   modern.active = false;
 });
+
+test("steering preserves the active turn and its pending tool, Stop still aborts it", async () => {
+  const started = Promise.withResolvers<void>();
+  const received: string[] = [];
+  let stopped = false;
+  AskAI.ask = (_, on) => {
+    const [call, feed] = AskAI.tie(on, undefined, say => received.push(say.text), () => {
+      stopped = true;
+      feed.end({ ok:false, text:"stopped", left:[] });
+    });
+    started.resolve();
+    return call;
+  };
+  const s = await create();
+  const sessionId = s.id;
+  const steer = (message: string) => api.handle("_session/steer", {sessionId, message, images:[]});
+  await expect(steer("idle")).rejects.toThrow("no active");
+  const turn = api.handle("session/prompt", {sessionId, prompt:[{type:"text", text:"start"}]});
+  await started.promise;
+  const work = Tools.job(s.chat!.tools, "t3", {name:"read", input:{path:"waiting.txt"}, cwd:"main"},
+    new AbortController().signal, "waiting");
+  const pending = s.jobs.get("waiting")!;
+  await Promise.all([steer("one"), steer("two")]);
+  expect(received).toEqual(["one", "two"]);
+  expect(stopped).toBe(false);
+  expect(pending.signal.aborted).toBe(false);
+  expect(s.chat!.sent.length).toBe(3);
+  await api.handle("session/cancel", {sessionId});
+  expect((await work).fail).toBe(true);
+  expect(stopped).toBe(true);
+  expect(pending.signal.aborted).toBe(true);
+  expect(await turn).toEqual({stopReason:"cancelled"});
+  await expect(steer("late")).rejects.toThrow("no active");
+});
+
+test("an unconsumed steer sees work finished after it arrived on the same prompt", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const inputs: string[] = [];
+  AskAI.ask = (ask, on) => {
+    inputs.push(ask.blocks.map(b=>b.text).join(""));
+    const left: import("./AskAI.ts").Say[] = [];
+    const [call, feed] = AskAI.tie(on, undefined, say => left.push(say), () => {});
+    const first = inputs.length === 1;
+    started.resolve();
+    void finish.promise.then(() => {
+      const text = first ? "the marker is cedar-492" : "confirmed";
+      feed.on({ $:"Entry",kind:"unii",text });
+      feed.end({ok:true,text,left});
+    });
+    return call;
+  };
+  const sessionId = (await create()).id;
+  const prompt = api.handle("session/prompt", {sessionId,prompt:[{type:"text",text:"begin"}]});
+  await started.promise;
+  await api.handle("_session/steer", {sessionId,message:"check the marker once"});
+  finish.resolve();
+  expect(await prompt).toEqual({stopReason:"end_turn"});
+  expect(inputs).toHaveLength(2);
+  expect(inputs[1]).toContain("cedar-492");
+  expect(inputs[1].split("check the marker once")).toHaveLength(2);
+});
+
+test("the Mac Claude relay only consumes steering acknowledged for its active model call", async () => {
+  const {sessionId} = await api.handle("session/new", {cwd,_meta:{uniiRemote:true}}) as {sessionId:string};
+  const session = api.sessions.get(sessionId)!;
+  const chat = session.open();
+  const say = {text:"new direction",imgs:[]};
+  const inbox = { pending: [say], notify: () => {} };
+  const ask = { ...session.pick, vendor:"claude-api" as const, model:"opus-5.5", system:"", blocks:[],
+    server:"", searches:0, liveSteering:true };
+  const response = chat.tools.clientModel!(ask,()=>{},new AbortController().signal,inbox);
+  const id = sent.at(-1).id;
+  inbox.notify();
+  expect(sent.at(-1)).toEqual({local:"modelSteer",id,say});
+  await api.receive({local:"operationResult",id,value:{text:"done",consumed:1}});
+  expect(await response).toEqual({text:"done",consumed:1});
+  const count = sent.length;
+  inbox.notify();
+  expect(sent).toHaveLength(count);
+  session.detach();
+});

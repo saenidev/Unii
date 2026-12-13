@@ -20,7 +20,7 @@ import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
 import { Machine, type Job } from "./Machine.ts";
 import type { Out } from "./Agent.ts";
-import type { Event } from "./AskAI.ts";
+import type { Event, Inbox } from "./AskAI.ts";
 import { Memory } from "./Memory.ts";
 import { EFFORTS, Pick } from "./Pick.ts";
 import { Tools } from "./Tools.ts";
@@ -160,7 +160,9 @@ export class Session {
     chat.project = projectKey(this.cwd);
     chat.tools.host = this.host;
     chat.tools.native = this.native;
-    if (this.remote) chat.tools.clientModel = (ask, on, signal) => this.api.operation(this.id, "model", { ...ask, returnUsage: true }, signal, on);
+    if (this.remote) chat.tools.clientModel = (ask, on, signal, inbox) =>
+      this.api.operation(this.id, "model", { ...ask, returnUsage: true }, signal, on,
+        ask.liveSteering && ask.vendor === "claude-api" ? inbox : undefined);
     Tools.attach(chat.tools, this.id, "t3", "t3-acp", {
       work: this.cwd, computer: this.computer, live: () => this.active,
       send: (msg) => this.device(msg as Server),
@@ -182,13 +184,14 @@ export class Session {
     Chat.release(chat);
   }
 
-  async receiveReports(chat: LiveChat, run: boolean) {
+  async receiveReports(chat: LiveChat, run: boolean | "steer") {
     const reports: string[] = [];
     await this.native?.deliver((key, text) => {
       if (Cloud.act_get(chat.acct, key)) return;
       const msg = Chat.push(chat, null, "work", text, [], false, key);
       reports.push(text);
-      if (run) chat.wait.push(msg);
+      if (run === "steer") Chat.take(chat, msg);
+      else if (run) chat.wait.push(msg);
     });
     return reports;
   }
@@ -222,6 +225,41 @@ export class Session {
     Tools.done(chat.tools, "t3", id, out);
   }
 
+  private ready?: ReturnType<typeof Promise.withResolvers<boolean>>;
+  private steering = Promise.resolve();
+
+  // Serialize attachment decoding and worker verification with subsequent
+  // messages. Never begin a second prompt or reset this turn's grants.
+  steer(message: string, images: any[] = []) {
+    const chat = this.chat;
+    const ready = this.ready;
+    if (!chat || !ready || !this.active || this.cancelled) throw Error("Unii has no active turn.");
+    if (typeof message !== "string" || !Array.isArray(images) ||
+        images.some(p => p?.type !== "image" || typeof p.data !== "string") ||
+        (!message.trim() && !images.length)) throw Error("Invalid steering input.");
+    const deliver = this.steering.then(async () => {
+      if (!await ready.promise || this.cancelled) throw Error("Unii has no active turn.");
+      const cmd = parseCommand(message);
+      if (cmd && ["status", "tab", "stop", "halt"].includes(cmd.name)) {
+        await command(this, chat, cmd);
+        return;
+      }
+      const names: string[] = [];
+      for (const image of images) {
+        const name = await Memory.image_add(chat.mem, Buffer.from(image.data, "base64"));
+        if (!name) throw Error("Unii could not decode the attached image.");
+        names.push(name);
+      }
+      const reports = await this.native?.completion(message, this.abort.signal);
+      this.abort.signal.throwIfAborted();
+      if (reports) await this.receiveReports(chat, "steer");
+      else Chat.take(chat, Chat.push(chat, null, "user", message, names));
+      await Disk.synced();
+    });
+    this.steering = deliver.catch(() => {});
+    return deliver.then(() => ({ accepted: true }));
+  }
+
   async prompt(parts: any[]) {
     const first = parts[0]?.type === "text" ? parts[0].text : "";
     const wrapper = /^<t3_code_instructions>([\s\S]*?)<\/t3_code_instructions>\s*<user_request>\s*([\s\S]*)\s*<\/user_request>\s*$/.exec(first);
@@ -236,7 +274,10 @@ export class Session {
     }
     this.abort = new AbortController();
     this.cancelled = false;
+    this.ready = Promise.withResolvers<boolean>();
     this.running = this.turn(parts, parsed).finally(async () => {
+      this.ready?.resolve(false);
+      this.ready = undefined;
       this.detach();
       await Disk.synced();
     });
@@ -321,10 +362,18 @@ export class Session {
       }
       const anchor = chat.wait[0]?.id;
       checkpoint(chat.mem.dir, "turn", this.id, "running", anchor, chat.project);
+      this.ready!.resolve(true);
       await Chat.turn(chat);
-      // Only internal agents need this channel kept open. Native tasks
-      // finish independently and T3 wakes the parent with a new prompt.
-      while (chat.busy || Tools.working(chat.tools).length) await Bun.sleep(35);
+      // A steer decoding an image as the model finishes still owns this
+      // workspace. Close admission atomically with observing a drained queue.
+      for (;;) {
+        const tail = this.steering;
+        await tail;
+        if (tail !== this.steering) continue;
+        if (!chat.busy && !Tools.working(chat.tools).length) break;
+        await Bun.sleep(35);
+      }
+      this.ready = undefined;
       await Disk.synced();
       checkpoint(chat.mem.dir, "turn", this.id, this.disconnected ? "interrupted" : this.failure && !this.cancelled ? "failed" : "complete", anchor, chat.project);
       if (this.cancelled) return { stopReason: "cancelled" };
@@ -357,7 +406,7 @@ export class Session {
 
 export class Provider {
   operations = new Map<string, { finish: (value?: any, error?: string) => void; emit?: (e:Event) => void }>();
-  operation(sessionId:string, op:string, input:object, signal:AbortSignal, emit?: (e:Event) => void): Promise<any> {
+  operation(sessionId:string, op:string, input:object, signal:AbortSignal, emit?: (e:Event) => void, inbox?: Inbox): Promise<any> {
     signal.throwIfAborted();
     const id = crypto.randomUUID();
     return new Promise((resolve,reject) => {
@@ -370,6 +419,9 @@ export class Provider {
       this.operations.set(id,{finish,emit});
       signal.addEventListener("abort",cancel,{once:true});
       this.send({local:"operation", sessionId, id, op, input});
+      if (inbox) inbox.notify = () => {
+        if (this.operations.has(id)) this.send({local:"modelSteer", id, say:inbox.pending.at(-1)});
+      };
     });
   }
   sessions = new Map<string, Session>();
@@ -506,6 +558,7 @@ export class Provider {
         return { configOptions: options(s.pick) };
       }
       case "session/prompt": return s.prompt(p.prompt);
+      case "_session/steer": return s.steer(p.message, p.images);
       case "session/cancel": s.cancel(); return {};
       case "session/close": await s.close(); this.sessions.delete(s.id); return {};
       default: throw Object.assign(Error("Unknown method " + method), { code: -32601 });

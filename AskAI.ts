@@ -84,13 +84,17 @@ export type Bill = (cost: Cost, cap: number) => Promise<Grant | string>;
 export type Pay = (kind: Served, what: string, bytes?: number) => Bill;
 
 // searches: the most web searches it runs (0: no web tools)
+// Keep messages pending until the model accepts them. Chat.ended carries
+// an unconsumed suffix into the next call on the same ACP prompt.
+export type Inbox = { pending: Say[]; notify: () => void };
 export type Ask = Pick & {
+  liveSteering?: boolean;
   system    : string;
   blocks    : Block[];
   imgs?     : Img[];
   searches  : number;
   server    : string;
-  clientModel?: (ask: Ask, on: (event: Event) => void, signal: AbortSignal) => Promise<string | { text: string; usage?: Totals }>;
+  clientModel?: (ask: Ask, on: (event: Event) => void, signal: AbortSignal, inbox: Inbox) => Promise<string | { text: string; usage?: Totals; consumed?: number }>;
   meter?: (sample: RecordUsage) => void;
   service?: Served;
   sourceBytes?: number;

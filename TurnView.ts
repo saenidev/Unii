@@ -55,10 +55,10 @@ export class TurnView {
     return { part, text: Memory.line(part, text ?? "(summary pending: zoom for details)") + "\n" };
   }
 
-  blocks(end = this.mem.count): Block[] {
+  blocks(end = this.mem.count, skip?: ReadonlySet<number>): Block[] {
     const lines = this.prefix.flatMap(line => this.mem.rules.affects(line.part)
       ? this.mem.rules.expand(line.part).map(p => this.line(p)) : [line]);
-    for (const i of this.own) if (i < end) lines.push(this.line({ l:0, i }));
+    for (const i of this.own) if (i < end && !skip?.has(i)) lines.push(this.line({ l:0, i }));
     // Compress the oldest complete siblings first if pending leaves or
     // tool output pushed this view over budget. Never merge across a gap
     // left by another active thread, or lose the route to earlier messages.

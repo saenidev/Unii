@@ -1,6 +1,8 @@
 // Subscription models run one fresh CLI turn per Unii call. Unii owns the
 // conversation, including the memory view and the tools for this chat.
-// Messages arriving mid-turn stay in Agent's queue for the next call.
+// Managed Codex conversations can also accept input on a live turn.
+import { liveCodex, liveCommand } from "./CodexLive.ts";
+import type { Inbox } from "./AskAI.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +11,7 @@ import { providerTokens, type Totals } from "./Usage.ts";
 
 type Emit = (event: Event) => void;
 
-export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?: (sample: Totals) => void): Promise<string> {
+export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?: (sample: Totals) => void, inbox?: Inbox): Promise<string> {
   if (ask.bill) throw Error("Subscription models are for self-hosted chats only.");
   stop.throwIfAborted();
   const cwd = mkdtempSync(join(tmpdir(), "unii-call-"));
@@ -23,14 +25,22 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
   const options = { cwd, env: { HOME, USER, TMPDIR, PATH }, stdout: "pipe", stderr: "ignore" } as const;
   try {
     if (ask.vendor === "codex") {
-      const args = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "--skip-git-repo-check",
-        "--sandbox", "read-only", "-c", "project_doc_max_bytes=0", "-c", "features.shell_tool=false",
+      const config = ["-c", "project_doc_max_bytes=0", "-c", "features.shell_tool=false",
         "-c", "features.shell_snapshot=false", "-c", "features.multi_agent=false",
-        "-c", "features.skip_host_skill_discovery=true", "-c", "model_reasoning_effort=" + JSON.stringify(ask.effort),
-        "-m", ask.model];
+        "-c", "features.skip_host_skill_discovery=true", "-c", "model_reasoning_effort=" + JSON.stringify(ask.effort)];
       if (ask.server) {
-        args.push("-c", 'mcp_servers.unii={url=' + JSON.stringify(ask.server) + ',required=true,default_tools_approval_mode="approve"}');
+        config.push("-c", 'mcp_servers.unii={url=' + JSON.stringify(ask.server) + ',required=true,default_tools_approval_mode="approve"}');
       }
+      const live = ask.liveSteering && process.env.UNII_MANAGED_HOST === "1" && liveCommand(config);
+      if (live && inbox) {
+        const proc = Bun.spawn(live, { ...options, stdin:"pipe" });
+        return await run(proc, signal, () => liveCodex(AskAI.lines(proc.stdout), msg => {
+          proc.stdin.write(JSON.stringify(msg) + "\n");
+          proc.stdin.flush();
+        }, cwd, ask, text, inbox, on, usage));
+      }
+      const args = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "--skip-git-repo-check",
+        "--sandbox", "read-only", ...config, "-m", ask.model];
       for (const [i, image] of (ask.imgs ?? []).entries()) {
         const file = join(cwd, "image-" + i + "." + (image.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png"));
         writeFileSync(file, Buffer.from(image.data, "base64"), { mode: 0o600 });

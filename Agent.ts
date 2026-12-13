@@ -148,7 +148,8 @@ export namespace Agent {
     const end = AskAI.end("");
     const at = Date.now();
     const run: Run = { ask, on, sent: [], abort: new AbortController(), end, totals: emptyTotals() };
-    const send = (say: Say) => run.sent.push(say);
+    const inbox = { pending: run.sent, notify: () => {} };
+    const send = (say: Say) => { run.sent.push(say); inbox.notify(); };
     const stop = () => {
       end.text = "stopped";
       run.abort.abort();
@@ -156,14 +157,15 @@ export namespace Agent {
     const done = (async () => {
       try {
         if (ask.clientModel && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
-          const remote = await ask.clientModel(ask, on, run.abort.signal);
+          const remote = await ask.clientModel(ask, on, run.abort.signal, inbox);
+          if (typeof remote !== "string" && remote.consumed) run.sent.splice(0, remote.consumed);
           if (typeof remote !== "string") addTokens(run.totals, remote.usage);
           end.text = typeof remote === "string" ? remote : remote.text;
           end.ok = true;
         } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
           throw Error("This model needs the Mac T3 client. Choose GPT-6.3 Astra or GPT-6.2 Sol on the VPS.");
         } else if (ask.vendor === "codex" || ask.vendor === "antigravity") {
-          end.text = await subscription(ask, on, run.abort.signal, usage => addTokens(run.totals, usage));
+          end.text = await subscription(ask, on, run.abort.signal, usage => addTokens(run.totals, usage), inbox);
           end.ok = true;
         } else if (ask.vendor === "claude-api") {
           await Agent.loop(Anthropic.wire, run);

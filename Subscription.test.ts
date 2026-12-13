@@ -79,3 +79,18 @@ test("a quota warning disguised as an ACP reply never becomes a model entry", as
   await expect(antigravity(input, async () => {}, "/tmp", ask, "test", e => events.push(e))).rejects.toThrow("Resets in 20m");
   expect(events).toEqual([]);
 });
+
+test("Codex steers the expected turn in order and leaves a rejected late message for the next call", async () => {
+  const {liveCodex} = await import("./CodexLive.ts");
+  const inbox = { pending: ["first","second"].map(text => ({text,imgs:[]})), notify:()=>{} };
+  const sent:any[] = [];
+  const input = lines({id:1,result:{}}, {id:2,result:{thread:{id:"thread"},sandbox:{type:"readOnly",networkAccess:false},approvalPolicy:"never"}},
+    {id:3,result:{turn:{id:"original"}}}, {id:4,result:{turnId:"original"}},
+    {id:5,error:{message:"turn already complete"}},
+    {method:"item/completed",params:{threadId:"thread",item:{type:"agentMessage",text:"done"}}},
+    {method:"turn/completed",params:{threadId:"thread",turn:{id:"original",status:"completed"}}});
+  expect(await liveCodex(input,m=>sent.push(m),"/tmp",{...ask,...pick},"start",inbox,()=>{})).toBe("done");
+  expect(sent.filter(m=>m.method==="turn/steer").map(m=>[m.params.expectedTurnId,m.params.input[0].text]))
+    .toEqual([["original","first"],["original","second"]]);
+  expect(inbox.pending.map(m=>m.text)).toEqual(["second"]);
+});

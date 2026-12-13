@@ -43,6 +43,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
   const pending = new Map<string|number,View>();
   const views = new Map<string, View>();
   const jobs = new Map<string,AbortController>();
+  const steer = new Map<string, ReturnType<typeof Agent.ask>["send"]>();
   const permissions = new Map<string, {sessionId:string; input:unknown}>();
   const grants = new Map<string,string[]>();
   function send(msg:unknown) {
@@ -145,12 +146,15 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
           const call=Agent.ask({...input, meter: (row: RecordUsage) => addTokens(usage, row),
               server:proxy ? "http://127.0.0.1:"+proxy.port+url.pathname : ""},
             event => send({local:"modelEvent",id,event}));
+          let forwarded = 0;
+          if (input.liveSteering && input.vendor === "claude-api")
+            steer.set(id, say => { forwarded++; call.send(say); });
           signal.addEventListener("abort",call.stop,{once:true});
           const end = await call.done;
           signal.removeEventListener("abort",call.stop);
           if (!end.ok) throw Error(end.text);
-          return input.returnUsage ? { text: end.text, usage } : end.text;
-        } finally { proxy?.stop(true); }
+          return input.returnUsage ? { text: end.text, usage, consumed: forwarded - end.left.length } : end.text;
+        } finally { steer.delete(id); proxy?.stop(true); }
       }
       default: throw Error("Unknown client operation.");
     }
@@ -173,6 +177,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
       receive(msg);
       return;
     }
+    if (msg.local==="modelSteer") return steer.get(msg.id)?.(msg.say);
     if (msg.local==="cancel") return jobs.get(msg.id)?.abort();
     const ctrl = new AbortController();
     jobs.set(msg.id,ctrl);
