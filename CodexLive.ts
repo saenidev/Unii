@@ -154,6 +154,11 @@ export async function liveCodex(
         const total = p.tokenUsage.total;
         tokens = providerTokens({ ...total, cached_input_tokens: total.cachedInputTokens });
       }
+      // Forward public assistant text while the model writes it. The complete
+      // item below is still the sole memory entry. Never relay reasoning.
+      if (method === "item/agentMessage/delta" && p.turnId === turnId && typeof p.delta === "string" && p.delta) {
+        on({ $: "Delta", kind: "unii", text: p.delta });
+      }
       const item = p.item;
       if (item?.type === "mcpToolCall" && item.server === "unii") {
         if (method === "item/started")

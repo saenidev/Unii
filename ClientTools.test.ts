@@ -110,3 +110,97 @@ test("other launches share an in-flight login and a failed starter releases the 
   retry!();
   expect(fs.existsSync(join(dir, "fixture.starting"))).toBe(false);
 });
+
+function shellSession(name: string, supported = true) {
+  const events: any[] = [];
+  const cwd = join(root, name);
+  fs.mkdirSync(cwd);
+  let approval = "";
+  const progress = Promise.withResolvers<void>();
+  const terminal = Promise.withResolvers<any>();
+  const client = new ClientTools(name, cwd, [], m => {
+    const { update } = (m as any).params;
+    if (!update) { approval = (m as any).id; return; }
+    events.push(update);
+    if (update.status === "in_progress" && update.content) progress.resolve();
+    if (["completed", "failed"].includes(update.status)) terminal.resolve(update);
+  }, supported);
+  const request = (command: string, background?: string) => {
+    client.begin(1);
+    return client.run("clientJob", {
+      id: name, job: { name: "shell", input: { command, background } },
+    }, new AbortController().signal);
+  };
+  const reply = (optionId = "allow") => client.reply({ id: approval, result: { outcome: { outcome: "selected", optionId } } });
+  return { client, request, reply, events, cwd, terminal: terminal.promise, progress: progress.promise };
+}
+
+test("approved command stays visible after the reply, with redacted progress and one final result", async () => {
+  const s = shellSession("render");
+  const pending = s.request("printf 'frame 1\\npassword=hidden-value\\n'; sleep 1.3; echo 'frame 2'", "Render frames");
+  expect(s.events[0]).toMatchObject({ title: "Render frames", status: "pending", kind: "execute" });
+  expect(s.reply()).toBe(true);
+  expect((await pending).text).toContain("Started in T3");
+  s.client.finish(1);
+  s.client.begin(2);
+  await s.progress;
+  expect(JSON.stringify(s.events.at(-1))).toContain("frame 1");
+  expect(JSON.stringify(s.events.at(-1))).not.toContain("hidden-value");
+  expect(s.events.at(-1).status).toBe("in_progress");
+  s.client.finish(2);
+  const end = await s.terminal;
+  expect(end.status).toBe("completed");
+  expect(end.content[0].content.text).toContain("frame 2");
+  expect(end.content[0].content.text).not.toContain("hidden-value");
+  expect([...new Set(s.events.map(e => e.toolCallId))]).toEqual(["unii-background:render"]);
+  await s.client.close();
+  expect(s.events.filter(e => e.status === "completed" || e.status === "failed")).toHaveLength(1);
+});
+
+test("normal shell commands stream without detaching, including a failed exit", async () => {
+  const s = shellSession("regular");
+  const pending = s.request("echo building; sleep 1.3; exit 7");
+  s.reply();
+  await s.progress;
+  expect(s.events.at(-1)).toMatchObject({ status: "in_progress", toolCallId: "regular" });
+  expect((await pending).text).toContain("exit 7");
+  expect((await s.terminal).status).toBe("failed");
+  await s.client.close();
+});
+
+test("background work is opt-in and approval and Stop still control execution", async () => {
+  const old = shellSession("old", false);
+  await expect(old.request("exit 0", "test")).rejects.toThrow("supported launcher");
+  await old.client.close();
+  const denied = shellSession("denied");
+  const request = denied.request("touch forbidden", "test");
+  denied.reply("deny");
+  expect((await request).fail).toBe(true);
+  expect(fs.existsSync(join(denied.cwd, "forbidden"))).toBe(false);
+  await denied.client.close();
+  const s = shellSession("cancel");
+  const pending = s.request("echo starting; sleep 1.2; touch forbidden", "test");
+  s.reply();
+  await pending;
+  s.client.finish(1);
+  await s.progress;
+  s.client.cancel();
+  expect((await s.terminal).status).toBe("failed");
+  await Bun.sleep(550);
+  expect(fs.existsSync(join(s.cwd, "forbidden"))).toBe(false);
+  await s.client.close();
+});
+
+test("MCP approval leaves the row running until the actual server result", async () => {
+  const events: any[] = [];
+  const client = new ClientTools("mcp", root, [{
+    name: "t3-code", type: "http", url: "http://127.0.0.1:1/fixture-only", headers: [],
+  }], m => events.push(m));
+  client.begin(1);
+  const call = client.run("clientMcp", { name: "mcp_list", args: { server: "t3-code" } }, new AbortController().signal);
+  const { id } = events.find(m => m.method === "session/request_permission");
+  client.reply({ id, result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  expect((await call).fail).toBe(true);
+  expect(events.flatMap(m => m.params.update?.status ?? [])).toEqual(["pending", "in_progress", "failed"]);
+  await client.close();
+});

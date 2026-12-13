@@ -94,3 +94,19 @@ test("Codex steers the expected turn in order and leaves a rejected late message
     .toEqual([["original","first"],["original","second"]]);
   expect(inbox.pending.map(m=>m.text)).toEqual(["second"]);
 });
+
+test("live Codex sends only visible text deltas of the active turn and one complete entry", async () => {
+  const {liveCodex} = await import("./CodexLive.ts");
+  const events:Event[] = [];
+  const delta = (method:string, turnId:string, text:string) => ({method,params:{threadId:"t",turnId,delta:text}});
+  const input = lines({id:1,result:{}}, {id:2,result:{thread:{id:"t"},sandbox:{type:"readOnly",networkAccess:false},approvalPolicy:"never"}},
+    {id:3,result:{turn:{id:"active"}}},
+    delta("item/reasoning/textDelta","active","hidden"),
+    delta("item/agentMessage/delta","old","stale"),
+    delta("item/agentMessage/delta","active","hello"),
+    delta("item/agentMessage/delta","active"," world"),
+    {method:"item/completed",params:{threadId:"t",item:{type:"agentMessage",text:"hello world"}}},
+    {method:"turn/completed",params:{threadId:"t",turn:{id:"active",status:"completed"}}});
+  await liveCodex(input,()=>{},"/tmp",{...ask,...pick},"start",{pending:[],notify:()=>{}},e=>events.push(e));
+  expect(events.map(e=>[e.$,e.text])).toEqual([["Delta","hello"],["Delta"," world"],["Entry","hello world"]]);
+});

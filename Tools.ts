@@ -97,6 +97,7 @@ type Hooks = {
 export type Tools = {
   // Embedded clients can use the project root directly, without a main/ subfolder.
   workspace?: boolean;
+  backgroundCommands?: boolean;
   turn?: TurnView;
   host?: HostTools;
   native?: T3Workers;
@@ -214,9 +215,13 @@ const BOSS: Spec[] = [
   spec("tell", "Send a message to an agent (a subagent or a computer task), by name. One at work reads it between its tool calls, and its report answers it; an idle one goes on from its chat, and its reply reaches you as a message \"[Name] reply\".", { name: STR, message: STR }, ["name", "message"]),
 ];
 const DEVICE = { device: { type: "string", description: "The name of the device to run on, one listed under Devices." } };
-function kit(who: string, workspace = false): Spec[] {
+function kit(who: string, workspace = false, backgroundCommands = false): Spec[] {
   return TOOLS.map((t) => {
     const schema = t.schema as { properties: object; required: string[] };
+    if (t.name === "shell" && backgroundCommands) {
+      return spec("shell", t.info + " In T3, for long jobs that should keep running after your reply, set background to a short activity label. Prefer this over nohup, launchctl or &. Run the actual command in the foreground with output attached. T3 displays progress and exit status. The tool returns on launch, not completion. Stop or closing the provider ends the job. Paths are relative to the project root.",
+        { ...DEVICE, ...schema.properties, background: { type: "string", minLength: 1, maxLength: 100 } }, ["device", ...schema.required]);
+    }
     const info = t.info + (workspace ? " Paths are relative to the listed device's project root." :
       " It runs on the device named, in <work>/" + who + ", <work> being the work dir Devices lists for it.");
     return spec(t.name, info, { ...DEVICE, ...schema.properties }, ["device", ...schema.required]);
@@ -351,7 +356,7 @@ export namespace Tools {
   export function list(tools: Tools, who: string): Spec[] {
     if (who === "main") {
       const hands = !tools.workspace || Tools.opened(tools).some(([, device]) => Tools.hands(device));
-      return [...OWN, ...(tools.native ? nativeSpecs : BOSS), ...kit(who, tools.workspace), ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
+      return [...OWN, ...(tools.native ? nativeSpecs : BOSS), ...kit(who, tools.workspace, tools.backgroundCommands), ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
     }
     return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who, tools.workspace)];
   }

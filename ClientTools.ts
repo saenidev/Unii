@@ -22,20 +22,50 @@ export function permissionRequest(id: string, sessionId: string, toolCall: objec
   ] } };
 }
 
-// Use the same ACP events on either side. With a capable launcher the
-// request payload and the result each cross the SSH connection just once.
+function output(toolCallId: string, status: "in_progress" | "completed" | "failed", text: string) {
+  return { sessionUpdate: "tool_call_update", toolCallId, status,
+    content: [{ type: "content", content: { type: "text", text: redact(text) } }] };
+}
+
+// Keep the approved command, progress and terminal result on one ACP row.
 export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
-  update: (event: object) => void, permit: (tool: object) => Promise<boolean>, execute: () => Promise<Out>) {
-  const tool = toolCall(id, job);
+  update: (event: object) => void, permit: (tool: object) => Promise<boolean>,
+  execute: (progress: (text: string) => void) => Promise<Out>,
+  background?: { signal: AbortSignal; label: string; start: () => void; end: () => void }) {
+  const toolCallId = background ? "unii-background:" + id : id;
+  const tool = toolCall(toolCallId, job);
+  if (background) tool.title = background.label;
   update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
   const allowed = await permit(tool);
   signal.throwIfAborted();
-  if (allowed) update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" });
-  const raw = allowed ? await execute() : { text: "Operation declined by T3 Code.", fail: true };
-  const out = { ...raw, text: redact(raw.text) };
+  if (!allowed) {
+    const text = "Operation declined by T3 Code.";
+    update(output(toolCallId, "failed", text));
+    return { text, fail: true };
+  }
+  update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" });
+  const execution = background?.signal ?? signal;
+  const run = async () => {
+    let raw: Out;
+    try {
+      raw = await execute(text => {
+        if (!execution.aborted) update(output(toolCallId, "in_progress", text));
+      });
+    } catch (error) {
+      raw = { text: String(error), fail: true };
+    }
+    const out = { ...raw, text: redact(raw.text) };
+    background?.end();
+    if (!execution.aborted) update(output(toolCallId, out.fail ? "failed" : "completed", out.text));
+    return out;
+  };
+  if (background) {
+    background.start();
+    void run();
+    return { text: "Started in T3: " + background.label + ". Still running. Output and exit status appear on the command.", fail: false };
+  }
+  const out = await run();
   signal.throwIfAborted();
-  update({ sessionUpdate: "tool_call_update", toolCallId: id, status: out.fail ? "failed" : "completed",
-    content: [{ type: "content", content: { type: "text", text: out.text } }] });
   return out;
 }
 
@@ -44,14 +74,17 @@ export class ClientTools {
   private prompts = new Set<number | string>();
   private turn?: AbortController;
   private host: HostTools;
+  private running = new Map<string, AbortController>();
+  private mcpTools = new WeakMap<AbortSignal, string>();
 
-  constructor(private sessionId: string, private cwd: string, servers: HostServer[], private send: (msg: object) => void) {
+  constructor(private sessionId: string, private cwd: string, servers: HostServer[], private send: (msg: object) => void, private backgroundCommands = false) {
     this.host = new HostTools(servers, cwd, async (title, rawInput, signal, discovery) => {
       const toolCallId = crypto.randomUUID();
       const tool = { toolCallId, title, rawInput, kind: discovery ? "read" : "other" };
       this.update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
       const allowed = await this.permission(tool, signal);
-      this.update({ sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "completed" : "failed" });
+      if (allowed) this.mcpTools.set(signal, toolCallId);
+      this.update({ sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "in_progress" : "failed" });
       return allowed;
     });
   }
@@ -62,10 +95,17 @@ export class ClientTools {
   }
 
   finish(id: number | string) {
-    if (this.prompts.delete(id) && !this.prompts.size) this.cancel();
+    if (this.prompts.delete(id) && !this.prompts.size) this.turn?.abort();
   }
 
-  cancel() { this.turn?.abort(); }
+  cancel() {
+    this.turn?.abort();
+    for (const [id, ctrl] of this.running) {
+      ctrl.abort();
+      this.update(output("unii-background:" + id, "failed", "Stopped."));
+    }
+    this.running.clear();
+  }
 
   async close() {
     this.cancel();
@@ -105,13 +145,35 @@ export class ClientTools {
     if (!this.turn || !this.prompts.size) throw Error("No active T3 prompt.");
     const signal = AbortSignal.any([abort, this.turn.signal]);
     signal.throwIfAborted();
-    if (op === "clientMcp" && (input.name === "mcp_call" || input.name === "mcp_list"))
-      return this.host.call(input.name, input.args, signal);
+    if (op === "clientMcp" && (input.name === "mcp_call" || input.name === "mcp_list")) {
+      let status = "failed";
+      try {
+        const out = await this.host.call(input.name, input.args, signal);
+        if (!out.fail) status = "completed";
+        return out;
+      } finally {
+        const toolCallId = this.mcpTools.get(signal);
+        if (toolCallId && !signal.aborted) this.update({ sessionUpdate: "tool_call_update", toolCallId, status });
+      }
+    }
     if (op !== "clientJob" || !["read", "edit", "write", "shell"].includes(input.job?.name))
       throw Error("Unsupported client operation.");
     const { id, job } = input;
+    const label = job.name === "shell" ? job.input.background : undefined;
+    if (label !== undefined && (!this.backgroundCommands || typeof label !== "string" ||
+      !label.trim() || label.length > 100 || /[\r\n]/.test(label))) {
+      throw Error("T3 background commands require a supported launcher and a short label.");
+    }
+    // Approval belongs to this turn. Only an approved background process
+    // transfers to the session, so ordinary prompt completion cannot kill it.
+    const controller = label ? new AbortController() : undefined;
     return workspaceJob(id, job, signal,
       event => this.update(event), tool => this.permission(tool, signal),
-      () => Machine.run({ ...job, cwd: "." }, this.cwd, signal));
+      progress => Machine.run({ ...job, cwd: "." }, this.cwd, controller?.signal ?? signal, progress),
+      controller ? {
+        signal: controller.signal, label: label.trim(),
+        start: () => this.running.set(id, controller),
+        end: () => this.running.delete(id),
+      } : undefined);
   }
 }

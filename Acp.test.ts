@@ -216,3 +216,17 @@ test("the Mac Claude relay only consumes steering acknowledged for its active mo
   expect(sent).toHaveLength(count);
   session.detach();
 });
+
+test("only a T3 relay with background lifecycle support offers tracked shell jobs", async () => {
+  for (const enabled of [false, true]) {
+    const {sessionId} = await api.handle("session/new", {cwd, _meta:{
+      uniiRemote:true, uniiClientTools:true, uniiBackgroundCommands:enabled,
+    }}) as {sessionId:string};
+    const session = api.sessions.get(sessionId)!;
+    const chat = session.open();
+    const shell = Tools.list(chat.tools,"main").find(t=>t.name==="shell")!;
+    expect(JSON.stringify(shell.schema).includes('"background"')).toBe(enabled);
+    session.detach();
+    expect(chat.tools.backgroundCommands).toBe(false);
+  }
+});

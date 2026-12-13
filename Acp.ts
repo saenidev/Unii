@@ -65,6 +65,7 @@ export class Session {
   native?: T3Workers;
   probe?: ProbeClient;
   computer = false;
+  backgroundCommands = false;
   folded = false;
   expanded = new Set<string>();
   nextImages: string[] = [];
@@ -159,6 +160,7 @@ export class Session {
     this.chat = chat;
     chat.project = projectKey(this.cwd);
     chat.tools.host = this.host;
+    chat.tools.backgroundCommands = this.backgroundCommands;
     chat.tools.native = this.native;
     if (this.remote) chat.tools.clientModel = (ask, on, signal, inbox) =>
       this.api.operation(this.id, "model", { ...ask, returnUsage: true }, signal, on,
@@ -178,6 +180,7 @@ export class Session {
     chat.clientContext = undefined;
     chat.tools.workspace = false;
     chat.tools.host = undefined;
+    chat.tools.backgroundCommands = false;
     chat.tools.native = undefined;
     chat.tools.clientModel = undefined;
     this.chat = undefined;
@@ -218,9 +221,9 @@ export class Session {
       ? await this.api.operation(this.id, "clientJob", { id, job }, signal)
       : await workspaceJob(id, job, signal,
           event => this.update(event), tool => this.api.permission(this.id, tool, signal),
-          () => job.name === "computer" ? this.api.desktop(job.input, signal, this.id) :
+          progress => job.name === "computer" ? this.api.desktop(job.input, signal, this.id) :
             this.remote ? this.api.operation(this.id, "job", job, signal) :
-            Machine.run({ ...job, cwd: "." }, this.cwd, signal));
+            Machine.run({ ...job, cwd: "." }, this.cwd, signal, progress));
     if (signal.aborted) return;
     Tools.done(chat.tools, "t3", id, out);
   }
@@ -515,6 +518,7 @@ export class Provider {
       if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error("Invalid session ID.");
       if (!path.isAbsolute(p.cwd)) throw Error("ACP requires an absolute project directory.");
       const session = new Session(id, p.cwd, this, p.mcpServers ?? [], p._meta?.uniiRemote === true, p._meta?.uniiHome, p._meta?.uniiMac, p._meta?.uniiClientTools === true);
+      session.backgroundCommands = session.remote && session.clientTools && p._meta?.uniiBackgroundCommands === true;
       if (session.remote && p._meta?.uniiHealth === true) {
         session.probe = (picks, refresh) => this.operation(id, "health", { picks, refresh },
           AbortSignal.any([session.abort.signal, AbortSignal.timeout(9500)]));

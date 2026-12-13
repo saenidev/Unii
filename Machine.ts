@@ -121,7 +121,7 @@ export function spec(name: string, info: string, fields: object, need: string[])
 
 export namespace Machine {
 
-  export async function run(job: Job, work: string, signal: AbortSignal): Promise<Out> {
+  export async function run(job: Job, work: string, signal: AbortSignal, progress?: (text: string) => void): Promise<Out> {
     const root = work.startsWith("~/") ? os.homedir() + work.slice(1) : work;
     const cwd = path.join(root, path.basename(job.cwd));
     const input = job.input;
@@ -130,7 +130,7 @@ export namespace Machine {
       fs.mkdirSync(cwd, { recursive: true });
       switch (job.name) {
         case "shell": {
-          return await Machine.shell(cwd, String(input.command), signal);
+          return await Machine.shell(cwd, String(input.command), signal, progress);
         }
         case "read": {
           return Machine.read(file, Number(input.offset ?? 1), Number(input.limit ?? Infinity), Number(input.at ?? 0));
@@ -158,7 +158,7 @@ export namespace Machine {
   // reads stays whole; a broken one at its end shows) and cut as it
   // comes. A stop kills the group and ends the wait at once, whatever
   // still holds its output
-  export async function shell(cwd: string, command: string, signal: AbortSignal): Promise<Out> {
+  export async function shell(cwd: string, command: string, signal: AbortSignal, progress?: (text: string) => void): Promise<Out> {
     SHELLS.forEach((p) => Machine.group(p) || SHELLS.delete(p));
     const start = performance.now();
     const proc = Bun.spawn([SHELL, "-c", "exec 2>&1\n" + command], {
@@ -170,6 +170,16 @@ export namespace Machine {
       detached : true,
     });
     const out = clip();
+    // Emit bounded snapshots, never a partial line (a token can span reads).
+    // Only arm a timer when more output arrives. Fast commands send no extras.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function flush() {
+      timer = undefined;
+      if (signal.aborted) return;
+      const snapshot = out.text();
+      const last = snapshot.lastIndexOf("\n");
+      if (last >= 0) progress?.(snapshot.slice(0, last + 1));
+    }
     SHELLS.add(proc);
     const reader = proc.stdout.pipeThrough(new TextDecoderStream()).getReader();
     const kill = () => {
@@ -180,10 +190,12 @@ export namespace Machine {
     try {
       for (let got = await reader.read(); !got.done; got = await reader.read()) {
         out.add(got.value);
+        if (progress && !timer && got.value.includes("\n")) timer = setTimeout(flush, 800);
       }
     } catch {}
-    signal.removeEventListener("abort", kill);
     const code = await proc.exited;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", kill);
     const time = ((performance.now() - start) / 1000).toFixed(1) + " s";
     const exit = signal.aborted ? "stopped" : proc.signalCode ? "killed by " + proc.signalCode : "exit " + code;
     const text = out.text().replace(/\n$/, "");

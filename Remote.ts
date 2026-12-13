@@ -40,6 +40,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
   const ssh = spawn("/usr/bin/ssh", [...options,"-o","ConnectTimeout=10","-o","ExitOnForwardFailure=yes",
     "-o", "StreamLocalBindUnlink=yes", "-L",forward,host,
     "UNII_MANAGED_HOST=1 ~/.local/bin/uniichat-t3 --bridge"], {stdio:["pipe","pipe","inherit"]});
+  let backgroundCommands = false;
   const pending = new Map<string|number,View>();
   const views = new Map<string, View>();
   const jobs = new Map<string,AbortController>();
@@ -57,12 +58,13 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
   }
   function input(msg: any) {
     if (msg.local) return;
+    if (msg.method === "initialize") backgroundCommands = msg.params?.clientCapabilities?._meta?.uniiBackgroundCommands === true;
     if (msg.method === "session/new" || msg.method === "session/resume") {
       const {cwd,mcpServers=[]} = msg.params;
       const view = {cwd,host:new HostTools(mcpServers,cwd,async()=>true)};
       pending.set(msg.id,view);
       msg.params.mcpServers = mcpServers.map(({name}:{name:string}) => ({name}));
-      msg.params._meta = {...msg.params._meta,uniiRemote:true,uniiClientTools:true,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
+      msg.params._meta = {...msg.params._meta,uniiRemote:true,uniiClientTools:true,uniiBackgroundCommands:backgroundCommands,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
     } else if (msg.method==="session/close") {
       const id = msg.params.sessionId;
       void views.get(id)?.client?.close();
@@ -169,7 +171,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
         if (msg.result?.sessionId) {
           const sessionId = msg.result.sessionId;
           view.client = new ClientTools(sessionId, view.cwd, view.host.servers,
-            data => receive({ jsonrpc: "2.0", ...data }));
+            data => receive({ jsonrpc: "2.0", ...data }), backgroundCommands);
           views.set(sessionId, view);
         }
       }
@@ -209,10 +211,16 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
       { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 1500 });
     fs.rmSync(dir,{recursive:true,force:true});
   };
-  ssh.once("error", lost);
-  ssh.once("close", () => { cleanup(); lost(); });
+  // Report interrupted rows before Continuity discards this connection's events.
+  const disconnected = () => {
+    for (const view of views.values()) view.client?.cancel();
+    lost();
+  };
+  ssh.once("error", disconnected);
+  ssh.once("close", () => { cleanup(); disconnected(); });
   return { send: input, close: () => {
     for (const ctrl of jobs.values()) ctrl.abort();
+    for (const view of views.values()) view.client?.cancel();
     ssh.stdin.end();
     if (ssh.exitCode === null) ssh.kill();
   } };
