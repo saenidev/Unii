@@ -87,8 +87,7 @@ header > button { height: 32px; padding: 0 12px; border-radius: 8px; background:
 header > button:hover { background: var(--hover); }
 header > .brand { margin-right: auto; display: flex; align-items: center; gap: 10px; height: auto; padding: 0; background: none; font: 600 20px/1 var(--brand); letter-spacing: -.01em; }
 header > .brand:hover { background: none; }
-/* the logo: its shape (mark.svg, the infinity cut out) filled with the
-   ink, so it follows the theme */
+/* Continuum inherits the current theme through its alpha mask. */
 .mark { display: block; width: 26px; height: 26px; background: var(--ink); -webkit-mask: url(/mark.svg) center / contain no-repeat; }
 header .credits { font: 500 12.5px var(--mono); }
 header .net { font-size: 13px; color: var(--mid); }

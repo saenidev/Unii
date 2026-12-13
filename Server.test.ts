@@ -89,3 +89,15 @@ test("a turn's wait names the model it runs on, not one picked since", async () 
   expect(out.picked).toBe(out.to);
   expect(out.after).toBe(out.model);
 });
+
+test("Continuum is served for the Unii header, favicon and logo", async () => {
+  for (const [index, path] of ["/mark.svg", "/favicon.svg", "/logo.svg"].entries()) {
+    const res = await server_get(9631 + index, {}, path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("image/svg+xml");
+    const svg = await res.text();
+    expect(svg).toContain("M6 17v18c0 25");
+    expect(svg).toContain("prefers-color-scheme:dark");
+    expect(svg).toBe(fs.readFileSync(import.meta.dir + (index === 2 ? "/web/logo.svg" : "/favicon.svg"), "utf8"));
+  }
+});
