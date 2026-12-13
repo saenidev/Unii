@@ -32,7 +32,7 @@ import * as View from "./View.ts";
 // =====
 
 // the terminal: jobs running here; ended: input's; pending: commands at
-// work; last: UniiChat's message printed last (-1: none); wait: parts up
+// work; last: Unii's message printed last (-1: none); wait: parts up
 // to it not printed (term_settle); out: lines to print; wipe: first;
 // due: a paint; settle: the page's print at a new size; imgs: for the
 // next message; flow: how much of each message streaming is printed
@@ -85,7 +85,7 @@ const USAGE = `Usage: unii [url]           the chat (url: $UNII_URL, else https:
        unii login [url]     sign in
        unii update [url]    install the latest unii (curl | sh, shown first)
        unii version         this unii's version
-       unii serve [port]    your own UniiChat server, at http://127.0.0.1:8788
+       unii serve [port]    your own Unii server, at http://127.0.0.1:8788
                             (another port: set UNII_SITE to its address too),
                             on your ANTHROPIC_API_KEY and OPENAI_API_KEY;
                             chat with it: unii http://127.0.0.1:8788
@@ -158,10 +158,10 @@ function term_groups(v: View.View): [group: string, cmds: Cmd[]][] {
   const topup: Cmd[] = v.bills ? [["/topup <usd>", "", "add Bend Credits, paid in the browser", term_topup]] : [];
   return [
     ["Chat", [
-      ["",                  "Enter",                   "send; on an empty input, interrupt UniiChat",    term_enter],
-      ["",                  "Esc",                     "interrupt UniiChat's turn; agents go on",        (t) => term_act(t, { $: "Send", text: "" })],
+      ["",                  "Enter",                   "send; on an empty input, interrupt Unii",    term_enter],
+      ["",                  "Esc",                     "interrupt Unii's turn; agents go on",        (t) => term_act(t, { $: "Send", text: "" })],
       ["",                  "Ctrl+C, Ctrl+D",          "clear; on an empty input, interrupt, quit",      term_clear],
-      ["/goal <message>",   "",                        "send a message as the goal: at each turn's end, UniiChat asks itself if it is met, and goes on till it is", (t, a) => term_act(t, { $: "Send", text: "/goal " + a })],
+      ["/goal <message>",   "",                        "send a message as the goal: at each turn's end, Unii asks itself if it is met, and goes on till it is", (t, a) => term_act(t, { $: "Send", text: "/goal " + a })],
       ["/halt",             "",                        "drop the goal; the turn running ends as it would", (t) => term_act(t, { $: "Send", text: "/halt" })],
       ["/image <path>",     "",                        "attach an image to the next message",            term_image],
       ["/open #id",         "",                        "open block #id, as it shows, and keep it open",  (t, a) => term_block(t, a, true)],
@@ -366,7 +366,7 @@ function term_enter(t: Term): void {
     return;
   }
   if (!View.view_typing(t.v)) {
-    term_note(t, "Messages go to UniiChat: Tab or /tab goes back.");
+    term_note(t, "Messages go to Unii: Tab or /tab goes back.");
   } else if (term_act(t, { $: "Send", text, images: t.imgs }).length > 0) {
     t.imgs = [];
     return;
@@ -375,7 +375,7 @@ function term_enter(t: Term): void {
 }
 
 // Ctrl+C or Ctrl+D: clears the input; on an empty one, Ctrl+C interrupts
-// UniiChat's turn (never quits: that kills the jobs here), Ctrl+D quits
+// Unii's turn (never quits: that kills the jobs here), Ctrl+D quits
 function term_clear(t: Term, key: string): void {
   if (t.scr.ed.text !== "") {
     Screen.ed_take(t.scr.ed);
@@ -510,7 +510,7 @@ function term_fold(t: Term): void {
   }
 }
 
-// shows an agent's chat, by the start of its name, or UniiChat's; no
+// shows an agent's chat, by the start of its name, or Unii's; no
 // name lists the tabs
 function term_tab(t: Term, arg: string): void {
   const main = arg.toLowerCase() === View.MAIN.toLowerCase();

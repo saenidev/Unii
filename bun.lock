@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "uniichat",
+      "name": "unii",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
         "re2js": "2.11.0",

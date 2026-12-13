@@ -1,4 +1,4 @@
-// UniiChat for iOS
+// Unii for iOS
 // ================
 // The site (Site.swift) in a web view, and what only an app does there:
 //

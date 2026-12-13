@@ -26,10 +26,10 @@ export const commands = [
   { name: "unii-agents", description: "List this thread's T3 workers and links" },
   { name: "unii-tell", description: "Send a follow-up to a T3 worker", input: {hint:"name message"} },
   { name: "unii-stop", description: "Stop a T3 worker by name", input: {hint:"name"} },
-  { name: "unii", description: "UniiChat commands and help", input: { hint: "help, status, history, agents, import, export, computer…" } },
+  { name: "unii", description: "Unii commands and help", input: { hint: "help, status, history, agents, import, export, computer…" } },
   { name: "unii-tree", description: "Inspect the account memory tree and open the full HTML view" },
   { name: "unii-goal", description: "Work toward a goal until it is satisfied", input: { hint: "task" } },
-  { name: "unii-halt", description: "Clear the active UniiChat goal" },
+  { name: "unii-halt", description: "Clear the active Unii goal" },
   { name: "unii-export", description: "Export the full chat, images and summaries to a private file" },
   { name: "unii-import", description: "Preview or import Claude or ChatGPT history", input: { hint: "path [go]" } },
   { name: "unii-history", description: "Show the last messages across T3 projects" },
@@ -142,11 +142,11 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
   switch (name) {
     case "help": return say(help);
     case "status":
-    case "account": return say("**UniiChat** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +
+    case "account": return say("**Unii** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +
       "\n\nGoal: " + (Chat.goal(chat) ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") +
       "\n\nOther active T3 turns: " + Math.max(0, root.sessions.size - 1) +
       "\n\nImport: " + (root.batch ? (mem.hold[1] || "summarizing") : "idle") + " · [Account](" + config.SITE + "/account)");
-    case "web": return say("[Open this account in UniiChat](" + config.SITE + "). Use the local sign-in script if prompted.");
+    case "web": return say("[Open this account in Unii](" + config.SITE + "). Use the local sign-in script if prompted.");
     case "devices": return say(Tools.devices(chat.tools).text);
     case "mcp": {
       if (!arg) return say("Connected to T3. Servers offered to this turn: " + (s.host.servers.map(x => x.name).join(", ") || "none"));

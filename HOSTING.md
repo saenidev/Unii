@@ -109,7 +109,7 @@ Do not run note-writing fixtures against a real account.
 ### Migration and recovery
 
 `MigrateMemory.ts` is a one-time offline converter. Its destination must
-be new. It reads a fixed-width OptMem snapshot and a quiescent UniiChat
+be new. It reads a fixed-width OptMem snapshot and a quiescent Unii
 user directory, keeps the note IDs and dated original text, imports existing
 summary nodes, and appends the prior chat records in order. Original chat
 IDs are retained as previousMessageId. Check migration.json for the offset,

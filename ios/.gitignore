@@ -1,5 +1,5 @@
 # made by xcodegen from project.yml
-UniiChat.xcodeproj/
+*.xcodeproj/
 App/Info.plist
 App/App.entitlements
 Share/Info.plist

@@ -1,4 +1,4 @@
-// UniiChat (the site)
+// Unii (the site)
 // ===================
 // The page around View.ts's chat: the server's messages go to
 // View.view_hear, a click's `data-act` (Html.ts) to View.view_act, and
@@ -57,7 +57,7 @@ const PAID = new BroadcastChannel("unii.paid");
 // the intro's scenes: two lines, then the logo above the name
 const SCENES = `
   <div class="scene"><p>Your entire life.</p><p>One single chat.</p></div>
-  <div class="scene"><i class="mark"></i><h1>UniiChat</h1></div>`;
+  <div class="scene"><i class="mark"></i><h1>Unii</h1></div>`;
 
 // the chat
 const v = View.view_new();
@@ -114,13 +114,13 @@ async function boot(): Promise<void> {
     return;
   }
   if (q.has("deleted")) {
-    solo("Your account was deleted.", `Your chat and Unii's memory are erased. <a href="/">Back to UniiChat</a>`);
+    solo("Your account was deleted.", `Your chat and Unii's memory are erased. <a href="/">Back to Unii</a>`);
     return;
   }
   if (q.get("paid") === "tab") {
     PAID.postMessage(true);
     close();
-    solo("Payment received.", "Close this tab: your import starts in the UniiChat tab you came from.");
+    solo("Payment received.", "Close this tab: your import starts in the Unii tab you came from.");
     return;
   }
   const me = await boot_me();
@@ -163,7 +163,7 @@ function solo(title: string, sub: string): void {
 
 // Guest
 // =====
-// UniiChat's hello, ending in its ask for an email; the answers come from
+// Unii's hello, ending in its ask for an email; the answers come from
 // here, by no AI: an email gets the sign-in link, "@name" goes to
 // GitHub, anything else gets the server's why. All in v.live (unlogged).
 
@@ -381,7 +381,7 @@ async function mic(): Promise<void> {
   }
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
   if (stream === null) {
-    toast("UniiChat can't use the microphone.");
+    toast("Unii can't use the microphone.");
     return;
   }
   const mimeType = ["audio/webm", "audio/mp4"].find((type) => MediaRecorder.isTypeSupported(type));

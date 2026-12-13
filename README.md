@@ -1,25 +1,25 @@
-UniiChat
-========
+Unii
+====
 
 This private fork adds a [T3 Code provider](T3.md) to
 [VictorTaelin/UniiChat](https://github.com/VictorTaelin/UniiChat).
-One UniiChat account keeps a continuous conversation across T3 threads,
-projects, model switches, the terminal and the browser. Choose **UniiChat**
+One Unii account keeps a continuous conversation across T3 threads,
+projects, model switches, the terminal and the browser. Choose **Unii**
 in T3's model picker, then send `/unii help`. For local builds use
 `bun install --frozen-lockfile` and `bun run check`.
 
 See [the private VPS and memory connector guide](HOSTING.md) for the shared
-account deployment. The upstream overview and standalone server instructions follow.
+account deployment. The standalone server instructions follow.
 
 [▶ Watch the announcement video](https://x.com/VictorTaelin/status/2108200878553588091)
 
 **This repo is vibe-coded.** AI agents wrote nearly all of it, and AI
 agents reviewed it. Read it, run it and fork it as such: expect bugs.
 
-UniiChat is an AI agent with one chat that never ends. There is no "new
+Unii is an AI agent with one chat that never ends. There is no "new
 chat" button: you talk to the same agent for days, weeks, years, and it
-remembers. The hosted version is at https://uniichat.com. This is its
-source, to run your own server on your own API keys.
+remembers. The upstream project runs at https://uniichat.com. This fork
+runs on your own server with the T3 profile or your own API keys.
 
 How it works
 ------------
@@ -135,7 +135,7 @@ for the latest version (Term.ts update_check), sending its version, OS
 and CPU type, no account and no id; it also says whether this computer
 has ever self-hosted (set for good the first time it runs `unii serve`
 or opens a server other than uniichat.com). It is the one call a
-self-hosted UniiChat makes to us. `UNII_NO_TELEMETRY=1` turns it off.
+self-hosted Unii makes to the upstream maintainer. `UNII_NO_TELEMETRY=1` turns it off.
 
 License
 -------

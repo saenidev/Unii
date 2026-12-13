@@ -1,5 +1,5 @@
 // T3 owns the child thread, worktree, runtime policy and completion wake.
-// UniiChat keeps the task handles and final reports, never the child's chat.
+// Unii keeps the task handles and final reports, never the child's chat.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
@@ -67,7 +67,7 @@ export const nativeSpecs = [
   spec("list_agents", "List this thread's native workers and their last reported state, without polling T3.", {}, []),
 ];
 const instruction =
-  "You are a delegated T3 worker. Use only the assignment below and the project. Do not access shared memory (including UniiChat MCP), other conversations or account history. Do not delegate further. Report the outcome, changes and verification to your parent.";
+  "You are a delegated T3 worker. Use only the assignment below and the project. Do not access shared memory (including Unii MCP), other conversations or account history. Do not delegate further. Report the outcome, changes and verification to your parent.";
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
 // task_cancel disposes the parent's completion wake. No later turn is
 // guaranteed, even while the child is still acknowledging the interrupt.
@@ -193,7 +193,7 @@ export class T3Workers {
   }
 
   // The T3 instructions also name delegate_task directly. Keep that route
-  // under the same ownership checks and never inherit UniiChat as a child.
+  // under the same ownership checks and never inherit Unii as a child.
   async intercept(tool: string, input: any, signal: AbortSignal, key: string): Promise<Out | null> {
     if (tool === "tool_call") {
       tool = input.name;

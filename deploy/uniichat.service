@@ -1,5 +1,5 @@
 [Unit]
-Description=UniiChat private account host
+Description=Unii private account host
 After=network-online.target
 Wants=network-online.target
 

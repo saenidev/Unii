@@ -19,13 +19,13 @@ enum Site {
     req.httpBody = body
     req.setValue("Bearer " + (group.string(forKey: "session") ?? ""), forHTTPHeaderField: "Authorization")
     guard let (data, res) = try? await URLSession.shared.data(for: req) else {
-      return ["error": "Can't reach UniiChat. Try again."]
+      return ["error": "Can't reach Unii. Try again."]
     }
     if (res as? HTTPURLResponse)?.statusCode == 401 {
-      return ["error": "Open UniiChat and sign in first."]
+      return ["error": "Open Unii and sign in first."]
     }
     let out = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    return out ?? ["error": "UniiChat gave no answer. Try again."]
+    return out ?? ["error": "Unii gave no answer. Try again."]
   }
 
 }

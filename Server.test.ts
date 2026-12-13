@@ -34,10 +34,13 @@ async function server_get(port: number, env: Record<string, string>, path: strin
   }
 }
 
-test("Server.ts alone serves the page", async () => {
+test("the Unii page uses this host for its sharing preview", async () => {
   const res = await server_get(9461, {}, "/");
   expect(res.status).toBe(200);
-  expect(await res.text()).toContain("<title>");
+  const html = await res.text();
+  expect(html).toContain("<title>Unii</title>");
+  expect(html).toContain('<meta property="og:image" content="http://127.0.0.1:9461/og.png">');
+  expect(html).toContain("<span>Unii</span>");
 });
 
 test("with workers, Server.ts routes to them", async () => {

@@ -73,7 +73,7 @@ export type State = {
 // fold: the tops shown (null: not folded); nodes and whole: the summaries
 // ("id+n") and messages known; open: the blocks opened (true) or shut by
 // hand; minds: the thoughts after each message; pages: the agents' asked
-// for; page: the one shown (null: UniiChat's); the Link's: this view's
+// for; page: the one shown (null: Unii's); the Link's: this view's
 // id, acts not answered, socket (up: it showed the chat)
 export type View = State & {
   parts : Part[];
@@ -158,7 +158,7 @@ export type Act =
   | { $: "Open"; id: number; n: number }        // a click on a block
   | { $: "Shut"; id: number; n: number }        // a click on an open block's bar
   | { $: "Fold"; on: boolean }                  // fold all, unfold all
-  | { $: "Goto"; name: string | null }          // a tab, a name, the logo (null: UniiChat)
+  | { $: "Goto"; name: string | null }          // a tab, a name, the logo (null: Unii)
 
 // what a page draws, top to bottom
 export type Row =
@@ -187,9 +187,9 @@ export type Day = { date: string; what: string; usd: number };
 // Constants
 // =========
 
-export const MAIN = "UniiChat";
+export const MAIN = "Unii";
 
-// UniiChat's turn, as a stop names it among the agents at work
+// Unii's turn, as a stop names it among the agents at work
 export const TURN = "Unii's turn";
 
 // the messages' version, in a view's query; one more for each change an
@@ -211,7 +211,7 @@ export const MOVE  = 4001;
 // ~0.15 MB). A bigger one closes its socket (Server.ts)
 export const FRAME = 2 ** 22;
 
-export const HINT = "Message UniiChat";
+export const HINT = "Message Unii";
 
 // the disclosure both views show (EU AI Act art. 50, California SB 243,
 // New York GBL art. 47, Anthropic's usage policy)

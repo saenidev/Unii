@@ -89,7 +89,7 @@ async function ensure() {
   const active = await connect();
   if (active) return active;
   if (process.env.UNII_MANAGED_HOST === "1") {
-    throw Error("The managed UniiChat host is offline. Check the user service.");
+    throw Error("The managed Unii host is offline. Check the user service.");
   }
   if (mac) {
     const job = Bun.spawnSync(["/bin/launchctl", "list", label]);
@@ -106,7 +106,7 @@ async function ensure() {
     const conn = await connect();
     if (conn) return conn;
   }
-  throw Error("Could not start the UniiChat account host. Check " + errors);
+  throw Error("Could not start the Unii account host. Check " + errors);
 }
 
 if (values.remote) {
@@ -115,7 +115,7 @@ if (values.remote) {
   await remote(values.remote);
 } else if (values.bridge) {
   const conn = await connect();
-  if (!conn) throw Error("Managed UniiChat account unavailable.");
+  if (!conn) throw Error("Managed Unii account unavailable.");
   conn.on("close", () => process.exit(0));
   conn.pipe(process.stdout, { end: false });
   process.stdin.pipe(conn);
@@ -131,7 +131,7 @@ if (values.remote) {
   s?.end();
 } else if (values.start || values.login) {
   (await ensure()).end();
-  console.log("UniiChat is running at " + site);
+  console.log("Unii is running at " + site);
   if (values.login) {
     const before = fs.statSync(output).size;
     const result = await fetch("http://127.0.0.1:" + port + "/api/login", {

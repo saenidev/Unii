@@ -50,7 +50,7 @@ import { email_ask, FRAME, IMAGES, live_push, MOVE, PING, QUIT, SUMMARIES, TICK,
 import * as config from "./Config.ts";
 import hello_md from "./hello.md" with { type: "text" };
 import app_js from "./web/app.js" with { type: "file" };
-import index_html from "./web/index.html" with { type: "file" };
+import index_html from "./web/index.html" with { type: "text" };
 import install_sh from "./web/install.sh" with { type: "file" };
 import legal_css from "./web/legal.css" with { type: "file" };
 import mark_svg from "./web/mark.svg" with { type: "file" };
@@ -181,7 +181,7 @@ const HEAD       = "Turn: the user's new message:\n\n";
 const GOAL       = "You check a goal. Below is a chat between a user and Unii, an AI agent: its older messages as summary lines (id+n|text), then its latest messages whole, then the goal the user set with /goal. Answer yes if the chat shows the goal fully satisfied now, else no. Write that one word, nothing else.";
 const GOAL_ASK   = "\nThe goal:\n\n";
 const GOAL_NO    = "The goal isn't satisfied yet: keep working.";
-const FULL       = "UniiChat's disk is full; try again soon.";
+const FULL       = "Unii's disk is full; try again soon.";
 // an import running: its batch's file in the chat's dir (Chat.keep)
 const BATCH      = "/import.json";
 // under SPARE free, the disk takes no more (Chat.post)
@@ -240,9 +240,8 @@ const AUDIO      = 750;
 const HELLO      = hello_md.trim().replace("{install}", config.SITE + "/install.sh");
 
 // the site's files, by path (a new one is imported above)
+const INDEX = index_html.replaceAll("{origin}", new URL(config.SITE).origin);
 const WEB: Record<string, string> = {
-  "/"               : index_html,
-  "/account"        : index_html,
   "/app.js"         : app_js,
   "/experimental.jpg": experimental_jpg,
   "/favicon.svg"    : mark_svg,
@@ -258,7 +257,7 @@ const WEB: Record<string, string> = {
 // the email, and SIGNED. The hello's node is written with it, so no
 // compactor call summarizes the three (with an email of up to 254 bytes,
 // a node of at most 512 bytes) and a new account owes nothing.
-const HELLO_LINE = "unii: hello: UniiChat, one endless chat kept in a memory tree, recent days in more detail; build anything for years; recalls the past (ad2cat.py); a chatbot with a memory system; the user's terminal install; asks their email.";
+const HELLO_LINE = "unii: hello: Unii, one endless chat kept in a memory tree, recent days in more detail; build anything for years; recalls the past (ad2cat.py); a chatbot with a memory system; the user's terminal install; asks their email.";
 const SIGNED     = "You're in! What should we start with?";
 
 // Chat
@@ -297,7 +296,7 @@ export namespace Chat {
 
   export function workspace(user: User, session: string, pick: Pick, observe: (event: Out) => void): Chat {
     const root = Chat.open(user, null, null, true);
-    if (!root) throw Error("UniiChat is restarting. Retry the turn.");
+    if (!root) throw Error("Unii is restarting. Retry the turn.");
     if (root.sessions.has(session)) throw Error("This T3 session already has a running turn.");
     if (root.busy || root.held || Tools.working(root.tools).length) throw Error("The web or terminal client is busy.");
     const view = new TurnView(root.mem, session, [...root.sessions.values()].map(c => c.tools.turn!));
@@ -1090,7 +1089,7 @@ export namespace Chat {
     return [...(chat.busy ? [TURN] : []), ...Tools.working(chat.tools).map((a) => a.name)];
   }
 
-  // UniiChat's turn only, with the spawns and tells it waits on (for the
+  // Unii's turn only, with the spawns and tells it waits on (for the
   // view: Tools.view, on chat.halt); agents go on. why: the note the turn's
   // end logs (Chat.turn), so after the reply the stop cut; null: none
   export function interrupt(chat: Chat, why: string | null): void {
@@ -1342,7 +1341,7 @@ export namespace Chat {
     // Web and terminal messages must not inherit a running ACP client's
     // project directory, permissions or MCP transports.
     if (workspaceActive(chat) && (msg.$ === "say" || msg.$ === "import")) {
-      return { error: "UniiChat is using a T3 workspace. Wait for that turn to finish or stop it before sending.", status: 409 };
+      return { error: "Unii is using a T3 workspace. Wait for that turn to finish or stop it before sending.", status: 409 };
     }
     const disk = fs.statfsSync(config.DIR);
     if (disk.bavail * disk.bsize < SPARE) {
@@ -1518,6 +1517,9 @@ export namespace Main {
 
   // a site's file
   export function file(pathname: string): Response {
+    if (pathname === "/" || pathname === "/account") {
+      return new Response(INDEX, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
     const file = WEB[pathname];
     return file === undefined ? new Response("not found", { status: 404 }) : new Response(Bun.file(file));
   }

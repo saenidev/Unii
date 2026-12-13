@@ -414,7 +414,7 @@ export function rule_text(text: string, w: number): Line {
   return [Run("─".repeat(Math.max(0, w - text_width(tag) - 1)) + tag + "─", DIM)];
 }
 
-// the last line, w wide: a tab for UniiChat and each agent at work, the
+// the last line, w wide: a tab for Unii and each agent at work, the
 // shown bold; with agents, the key that moves along them, if it fits
 export function tabs_line(v: View.View, w: number): Line {
   const tabs = View.view_tabs(v).map((tab) => Run(tab.text, tab.here ? { ...INK, b: true } : DIM));

@@ -122,7 +122,7 @@ export class Session {
         if (this.agentTools.has(agent)) continue;
         const id = crypto.randomUUID();
         this.agentTools.set(agent, id);
-        this.update({ sessionUpdate: "tool_call", toolCallId: id, kind: "think", title: "UniiChat agent · " + agent, status: "in_progress" });
+        this.update({ sessionUpdate: "tool_call", toolCallId: id, kind: "think", title: "Unii agent · " + agent, status: "in_progress" });
       }
       for (const [agent, id] of this.agentTools) {
         if (msg.agents.includes(agent)) continue;
@@ -139,7 +139,7 @@ export class Session {
     if (msg.$ === "entry" && msg.kind === "tool" && /^(zoom|date) /.test(msg.text)) {
       this.memoryTool = crypto.randomUUID();
       this.update({ sessionUpdate: "tool_call", toolCallId: this.memoryTool, kind: "read",
-        title: "UniiChat · " + msg.text, status: "in_progress" });
+        title: "Unii · " + msg.text, status: "in_progress" });
     }
     if (msg.$ === "entry" && msg.kind === "echo" && this.memoryTool) {
       this.update({ sessionUpdate: "tool_call_update", toolCallId: this.memoryTool, status: "completed",
@@ -267,7 +267,7 @@ export class Session {
             await voice(Buffer.from(p.data, "base64"), p.mimeType, this.abort.signal));
         } else if (p.type === "image") {
           const name = await Memory.image_add(chat.mem, Buffer.from(p.data, "base64"));
-          if (!name) throw Error("UniiChat could not decode the attached image.");
+          if (!name) throw Error("Unii could not decode the attached image.");
           images.push(name);
         } else throw Error("Unsupported ACP content: " + p.type);
       }
@@ -410,7 +410,7 @@ export class Provider {
       }
     }
     if (method === "initialize") return {
-      protocolVersion: 1, agentInfo: { name: "UniiChat", version: "1.0.0" }, authMethods: [],
+      protocolVersion: 1, agentInfo: { name: "Unii", version: "1.0.0" }, authMethods: [],
       agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { image: true, audio: true, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {} } },
     };
     if (method === "session/new" || method === "session/resume") {
@@ -433,7 +433,7 @@ export class Provider {
       return setup(session);
     }
     const s = this.sessions.get(p.sessionId);
-    if (!s) throw Error("Unknown UniiChat session.");
+    if (!s) throw Error("Unknown Unii session.");
     switch (method) {
       case "session/set_model":
       case "session/set_config_option": {

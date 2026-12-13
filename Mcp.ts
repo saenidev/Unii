@@ -30,7 +30,7 @@ export class HostTools {
   }
 
   async connect(server: HostServer) {
-    const client = new Client({ name: "UniiChat", version: "1.0.0" });
+    const client = new Client({ name: "Unii", version: "1.0.0" });
     const transport = server.type === "http"
       ? new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: record(server.headers) } })
       : new StdioClientTransport({ command: server.command, args: server.args, env: { PATH: process.env.PATH ?? "", ...record(server.env) },
