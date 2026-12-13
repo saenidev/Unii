@@ -4,10 +4,16 @@ import { mkdirSync } from "node:fs";
 mkdirSync("dist", { recursive: true });
 const binary = "dist/uniichat-memory";
 await $`bun build --compile --bytecode --format=esm --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig MemoryCli.ts --outfile ${binary}`;
+await sign(binary, "dev.uniichat.memory");
+if (process.argv.includes("--t3")) {
+  await $`bun build --compile T3.ts --outfile dist/uniichat-t3`;
+  await sign("dist/uniichat-t3", "dev.uniichat.t3");
+}
 
 // Sign the final Mach-O, including the embedded bytecode. Some Bun versions
 // leave the linker's original signature on the patched standalone executable.
-if (process.platform === "darwin") {
-  await $`/usr/bin/codesign --force --sign - --identifier dev.uniichat.memory --preserve-metadata=entitlements ${binary}`;
-  await $`/usr/bin/codesign --verify --strict ${binary}`;
+async function sign(file: string, identifier: string) {
+  if (process.platform !== "darwin") return;
+  await $`/usr/bin/codesign --force --sign - --identifier ${identifier} --preserve-metadata=entitlements ${file}`;
+  await $`/usr/bin/codesign --verify --strict ${file}`;
 }

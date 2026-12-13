@@ -1,5 +1,6 @@
 // T3 ACP v1. Each session has its own runtime and workspace. All sessions
 // on an account append synchronously to one memory tree.
+import { workspaceJob, permissionRequest } from "./ClientTools.ts";
 import { Billing } from "./Billing.ts";
 import { noteId, validateNote } from "./Note.ts";
 import { HostTools, type HostServer } from "./Mcp.ts";
@@ -51,15 +52,6 @@ function setup(session: Session) {
   };
 }
 
-function toolCall(id: string, job: Job) {
-  const { name, input } = job;
-  const kind = name === "shell" ? "execute" : name === "read" ? "read" : name === "computer" ? "other" : "edit";
-  const files = name === "edit" ? (input.edits ?? []).map((e: any) => e.path) : [input.path];
-  const locations = files.filter((p: unknown) => typeof p === "string").map((path: string) => ({ path }));
-  const title = name === "computer" ? "Mac screen · " + String(input.action) : name === "shell" ? String(input.command) : [name, ...locations.map((l: any) => l.path)].join(" ");
-  return { toolCallId: id, kind, title, rawInput: input, locations };
-}
-
 export class Session {
   chat?: LiveChat;
   abort = new AbortController();
@@ -81,12 +73,13 @@ export class Session {
   memoryTool?: string;
   failure = "";
   jobs = new Map<string, AbortController>();
-  constructor(readonly id: string, readonly cwd: string, readonly api: Provider, servers: HostServer[], readonly remote = false, readonly clientHome?: string, readonly mac = process.platform === "darwin") {
+  constructor(readonly id: string, readonly cwd: string, readonly api: Provider, servers: HostServer[], readonly remote = false, readonly clientHome?: string, readonly mac = process.platform === "darwin", readonly clientTools = false) {
     this.host = new HostTools(servers, cwd, (title, input, signal, discovery) => this.allow(title, input, discovery ? "read" : "other", signal));
     if (servers.some(server => server.name === "t3-code")) {
       this.native = new T3Workers(this.host, () => this.chat!.mem, id, () => this.pick);
     }
-    if (remote) this.host.forward = (name,args,signal) => api.operation(id, "mcp", {name,args}, signal);
+    if (remote && clientTools) this.host.clientCall = (name, args, signal) => api.operation(id, "clientMcp", { name, args }, signal);
+    else if (remote) this.host.forward = (name,args,signal) => api.operation(id, "mcp", {name,args}, signal);
   }
 
   async allow(title: string, rawInput: object, kind = "other", signal = this.abort.signal) {
@@ -200,18 +193,14 @@ export class Session {
       Tools.done(chat.tools, "t3", id, { text: "No active T3 workspace for this operation.", fail: true });
       return;
     }
-    const tool = toolCall(id, job);
-    this.update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
-    const allowed = await this.api.permission(this.id, tool, signal);
+    const out: Out = this.remote && this.clientTools && job.name !== "computer"
+      ? await this.api.operation(this.id, "clientJob", { id, job }, signal)
+      : await workspaceJob(id, job, signal,
+          event => this.update(event), tool => this.api.permission(this.id, tool, signal),
+          () => job.name === "computer" ? this.api.desktop(job.input, signal, this.id) :
+            this.remote ? this.api.operation(this.id, "job", job, signal) :
+            Machine.run({ ...job, cwd: "." }, this.cwd, signal));
     if (signal.aborted) return;
-    if (allowed) this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" });
-    const out = !allowed ? { text: "Operation declined by T3 Code.", fail: true } :
-      job.name === "computer" ? await this.api.desktop(job.input, signal, this.id) :
-      this.remote ? await this.api.operation(this.id, "job", job, signal) :
-      await Machine.run({ ...job, cwd: "." }, this.cwd, signal);
-    if (signal.aborted) return;
-    this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: out.fail ? "failed" : "completed",
-      content: [{ type: "content", content: { type: "text", text: out.text } }] });
     Tools.done(chat.tools, "t3", id, out);
   }
 
@@ -382,10 +371,7 @@ export class Provider {
       const done = (allowed: boolean) => { this.pending.delete(id); resolve(allowed); };
       this.pending.set(id, done);
       signal.addEventListener("abort", () => done(false), { once: true });
-      this.send({ id, method: "session/request_permission", params: { sessionId, toolCall, options: [
-        { optionId: "allow", name: "Allow once", kind: "allow_once" },
-        { optionId: "deny", name: "Decline", kind: "reject_once" },
-      ] } });
+      this.send(permissionRequest(id, sessionId, toolCall));
     });
   }
 
@@ -417,7 +403,7 @@ export class Provider {
       const id = method === "session/new" ? crypto.randomUUID() : p.sessionId;
       if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error("Invalid session ID.");
       if (!path.isAbsolute(p.cwd)) throw Error("ACP requires an absolute project directory.");
-      const session = new Session(id, p.cwd, this, p.mcpServers ?? [], p._meta?.uniiRemote === true, p._meta?.uniiHome, p._meta?.uniiMac);
+      const session = new Session(id, p.cwd, this, p.mcpServers ?? [], p._meta?.uniiRemote === true, p._meta?.uniiHome, p._meta?.uniiMac, p._meta?.uniiClientTools === true);
       // Sessions are transport handles only. Even a pre-upgrade session
       // resumes the account, never a path supplied by the client.
       if (Chat.cloud) {

@@ -96,3 +96,41 @@ test("only a matching approval releases a workspace job, and cancellation unbloc
   expect(api.pending.size).toBe(0);
   expect(fs.readFileSync(file, "utf8")).toBe("two");
 });
+
+test("only capable Mac relays receive a combined request and old relays still need a separate approval", async () => {
+  const remote = async (fast: boolean) => {
+    const data = await api.handle("session/new", { cwd, _meta: { uniiRemote: true, uniiClientTools: fast },
+      mcpServers: [{ name: "fixture" }] }) as { sessionId: string };
+    return api.sessions.get(data.sessionId)!;
+  };
+  const legacy = await remote(false);
+  const modern = await remote(true);
+  const args = { server: "fixture" };
+  const ctrl = new AbortController();
+  const a = legacy.host.call("mcp_list", args, ctrl.signal);
+  const permission = sent.at(-1);
+  expect(permission.method).toBe("session/request_permission");
+  await api.receive({ id: permission.id, result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  await new Promise<void>(done => setImmediate(done));
+  const operation = sent.findLast(m => m.local === "operation");
+  expect(operation.op).toBe("mcp");
+  await api.receive({ local: "operationResult", id: operation.id, value: { text: "legacy" } });
+  expect((await a).text).toBe("legacy");
+  sent.length = 0;
+  const b = modern.host.call("mcp_call", { ...args, tool: "fixtureTool", arguments: {} }, ctrl.signal);
+  expect(sent).toHaveLength(1);
+  const call = sent[0];
+  expect(call.op).toBe("clientMcp");
+  expect(call.sessionId).toBe(modern.id);
+  await api.receive({ local: "operationResult", id: call.id, value: { text: "modern" } });
+  expect((await b).text).toBe("modern");
+  modern.active = true;
+  const { tools } = modern.open();
+  const work = Tools.job(tools, "t3", { name: "read", input: { path: "README.md" }, cwd: "main" }, ctrl.signal, "job-1");
+  const job = sent.at(-1);
+  expect(job.op).toBe("clientJob");
+  expect(job.input.job.input.path).toBe("README.md");
+  await api.receive({ local: "operationResult", id: job.id, value: { text: "client file" } });
+  expect((await work).text).toBe("client file");
+  modern.active = false;
+});

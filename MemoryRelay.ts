@@ -9,12 +9,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { memoryTools, type Forward } from "./MemoryMcp.ts";
+import { uniiSsh } from "./UniiSsh.ts";
 
 export function sshBackend(host: string, writable: boolean) {
+  const { options } = uniiSsh(host);
   return new Backend(() => new StdioClientTransport({
     command: "/usr/bin/ssh",
-    args: ["-T", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", "-o", "ClearAllForwardings=yes",
-      "-o", "ForwardAgent=no", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+    args: [...options, "-o", "ConnectTimeout=12", "-o", "ClearAllForwardings=yes",
       host, "~/.local/bin/uniichat-memory" + (writable ? " --write" : "")],
     env: process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {},
     stderr: "ignore",

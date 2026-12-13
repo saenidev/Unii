@@ -14,6 +14,9 @@ export type HostServer = { name: string } & (
 const record = (pairs: Pair[] = []) => Object.fromEntries(pairs.map(({ name, value }) => [name, value]));
 
 export class HostTools {
+  // The scoped client owns both the T3 approval prompt and the MCP client.
+  // Older relays use forward only after the server receives an approval.
+  clientCall?: (name: string, args: any, signal: AbortSignal) => Promise<Out>;
   forward?: (name: string, args: any, signal: AbortSignal) => Promise<Out>;
   clients = new Map<string, Promise<Client>>();
   constructor(readonly servers: HostServer[], readonly cwd: string,
@@ -47,6 +50,7 @@ export class HostTools {
   async call(name: string, args: any, signal: AbortSignal): Promise<Out> {
     const server = this.servers.find(s => s.name === args.server);
     if (!server) return { text: "Unknown T3 server", fail: true };
+    if (this.clientCall) return this.clientCall(name, args, signal);
     const title = server.name + " · " + (args.tool || "list tools");
     const discovery = server.name === "t3-code" && (name === "mcp_list" || args.tool === "orchestrator_capabilities");
     if (!await this.permit(title, args, signal, discovery)) return { text: "Declined by T3 Code.", fail: true };
