@@ -14,6 +14,7 @@ export type HostServer = { name: string } & (
 const record = (pairs: Pair[] = []) => Object.fromEntries(pairs.map(({ name, value }) => [name, value]));
 
 export class HostTools {
+  forward?: (name: string, args: any, signal: AbortSignal) => Promise<Out>;
   clients = new Map<string, Promise<Client>>();
   constructor(readonly servers: HostServer[], readonly cwd: string,
     readonly permit: (title: string, input: object, signal: AbortSignal, discovery: boolean) => Promise<boolean>) {}
@@ -49,6 +50,7 @@ export class HostTools {
     const title = server.name + " · " + (args.tool || "list tools");
     if (!await this.permit(title, args, signal, name === "mcp_list" && server.name === "t3-code")) return { text: "Declined by T3 Code.", fail: true };
     signal.throwIfAborted();
+    if (this.forward) return this.forward(name, args, signal);
     try {
       if (!this.clients.has(server.name)) this.clients.set(server.name, this.connect(server));
       const client = await this.clients.get(server.name)!;

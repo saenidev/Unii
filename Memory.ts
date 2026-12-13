@@ -87,6 +87,7 @@ export type Share = Omit<Ask, "blocks">;
 
 // a log: of messages (main) or of nodes (tree)
 type Stream = "main" | "tree";
+export type LogReader = { dir: string; fds: Map<string, number> };
 
 // how far a log is indexed: its last file's day (since 1970), size
 type End = [number, number];
@@ -140,7 +141,7 @@ export type Memory = {
 // =========
 
 const NODE  = 512;
-export const JOBS = 64;
+export const JOBS = Math.max(1, Math.min(64, Math.floor(Number(process.env.UNII_SUMMARY_JOBS) || 64)));
 const TRIES = 5;
 // a view past its `high` merges to half: the chat's 64-128 KB (96 KB on
 // average), the compactions' 16-32 KB (24 KB)
@@ -304,7 +305,7 @@ export namespace Memory {
   }
 
   // the record at a slot of a log; null: none
-  export function read(mem: Memory, stream: Stream, slot: number): any {
+  export function read(mem: LogReader, stream: Stream, slot: number): any {
     const rec = Memory.pread(Memory.fd(mem, mem.dir + "/" + stream + ".index"), slot * SLOT, SLOT);
     const day = rec.length < SLOT ? 0 : rec.readUInt32LE(8);
     if (day === 0) {
@@ -314,9 +315,14 @@ export namespace Memory {
     return JSON.parse(line.toString("utf8"));
   }
 
+  // Unlike load(), this count does not rebuild or repair any files.
+  export function countIndexed(mem: LogReader): number {
+    return Math.floor(fs.fstatSync(Memory.fd(mem, mem.dir + "/main.index")).size / SLOT);
+  }
+
   // a file of the chat to read, kept open (the FDS read last) while the
   // chat is in memory
-  export function fd(mem: Memory, file: string): number {
+  export function fd(mem: LogReader, file: string): number {
     const fd = mem.fds.get(file) ?? fs.openSync(file, "r");
     mem.fds.delete(file);
     mem.fds.set(file, fd);
@@ -346,7 +352,7 @@ export namespace Memory {
     }
   }
 
-  export function path(mem: Memory, stream: Stream, day: number): string {
+  export function path(mem: LogReader, stream: Stream, day: number): string {
     return mem.dir + "/" + stream + "/" + new Date(day * DAY).toISOString().slice(0, 10) + ".jsonl";
   }
 

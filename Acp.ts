@@ -2,6 +2,7 @@
 // T3 sessions are views. Only the turn at the front of the account queue
 // has a live T3 workspace, permission channel and MCP credentials.
 import { Billing } from "./Billing.ts";
+import { noteId, validateNote } from "./Note.ts";
 import { HostTools, type HostServer } from "./Mcp.ts";
 import { commands, command, parseCommand } from "./Commands.ts";
 import { voice } from "./Voice.ts";
@@ -14,6 +15,7 @@ import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
 import { Machine, type Job } from "./Machine.ts";
 import type { Out } from "./Agent.ts";
+import type { Event } from "./AskAI.ts";
 import { Memory } from "./Memory.ts";
 import { EFFORTS, Pick } from "./Pick.ts";
 import { Tools } from "./Tools.ts";
@@ -92,8 +94,9 @@ export class Session {
   memoryTool?: string;
   failure = "";
   jobs = new Map<string, AbortController>();
-  constructor(readonly id: string, readonly cwd: string, readonly api: Provider, servers: HostServer[]) {
+  constructor(readonly id: string, readonly cwd: string, readonly api: Provider, servers: HostServer[], readonly remote = false, readonly clientHome?: string, readonly mac = process.platform === "darwin") {
     this.host = new HostTools(servers, cwd, (title, input, signal, discovery) => this.allow(title, input, discovery ? "read" : "other", signal));
+    if (remote) this.host.forward = (name,args,signal) => api.operation(id, "mcp", {name,args}, signal);
   }
 
   async allow(title: string, rawInput: object, kind = "other", signal = this.abort.signal) {
@@ -166,11 +169,12 @@ export class Session {
     const chat = Chat.open(user, null, null, this.observe);
     if (!chat) throw Error("UniiChat is restarting. Retry the turn.");
     if (chat.observe && chat.observe !== this.observe) throw Error("This account already has an active T3 turn.");
-    if (chat.busy || Tools.working(chat.tools).length) throw Error("UniiChat is working in another view. Use /unii status or /unii stop.");
+    if (chat.busy || chat.held || Tools.working(chat.tools).length) throw Error("UniiChat is working in another view. Wait for the turn to finish.");
     chat.observe = this.observe;
     this.chat = chat;
     chat.tools.workspace = true;
     chat.tools.host = this.host;
+    if (this.remote) chat.tools.clientModel = (ask, on, signal) => this.api.operation(this.id, "model", ask, signal, on);
     Tools.attach(chat.tools, this.id, "t3", "t3-acp", {
       work: this.cwd, computer: this.computer, live: () => this.active,
       send: (msg) => this.device(msg as Server),
@@ -186,6 +190,7 @@ export class Session {
     chat.clientContext = undefined;
     chat.tools.workspace = false;
     chat.tools.host = undefined;
+    chat.tools.clientModel = undefined;
     this.chat = undefined;
     Chat.free(chat);
   }
@@ -214,7 +219,8 @@ export class Session {
     if (signal.aborted) return;
     if (allowed) this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" });
     const out = !allowed ? { text: "Operation declined by T3 Code.", fail: true } :
-      job.name === "computer" ? await this.api.desktop(job.input, signal) :
+      job.name === "computer" ? await this.api.desktop(job.input, signal, this.id) :
+      this.remote ? await this.api.operation(this.id, "job", job, signal) :
       await Machine.run({ ...job, cwd: "." }, this.cwd, signal);
     if (signal.aborted) return;
     this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: out.fail ? "failed" : "completed",
@@ -275,7 +281,8 @@ export class Session {
         else if (p.type === "resource" && typeof p.resource?.text === "string") text.push(p.resource.text);
         else if (p.type === "resource_link") text.push(p.uri);
         else if (p.type === "audio") {
-          text.push(await voice(Buffer.from(p.data, "base64"), p.mimeType, this.abort.signal));
+          text.push(this.remote ? await this.api.operation(this.id, "audio", p, this.abort.signal) :
+            await voice(Buffer.from(p.data, "base64"), p.mimeType, this.abort.signal));
         } else if (p.type === "image") {
           const name = await Memory.image_add(chat.mem, Buffer.from(p.data, "base64"));
           if (!name) throw Error("UniiChat could not decode the attached image.");
@@ -325,12 +332,29 @@ export class Session {
 }
 
 export class Provider {
+  operations = new Map<string, { finish: (value?: any, error?: string) => void; emit?: (e:Event) => void }>();
+  operation(sessionId:string, op:string, input:object, signal:AbortSignal, emit?: (e:Event) => void): Promise<any> {
+    signal.throwIfAborted();
+    const id = crypto.randomUUID();
+    return new Promise((resolve,reject) => {
+      const cancel = () => { this.send({local:"cancel",id}); finish(undefined,"Operation cancelled"); };
+      const finish = (value?:any, error?:string) => {
+        this.operations.delete(id);
+        signal.removeEventListener("abort",cancel);
+        if (error) reject(new Error(error)); else resolve(value);
+      };
+      this.operations.set(id,{finish,emit});
+      signal.addEventListener("abort",cancel,{once:true});
+      this.send({local:"operation", sessionId, id, op, input});
+    });
+  }
   sessions = new Map<string, Session>();
   screens = new Map<string, (out: Out) => void>();
   pending = new Map<string, (allow: boolean) => void>();
   constructor(readonly send: Send, readonly account = "local@unii.invalid") {}
 
   async close() {
+    for (const op of this.operations.values()) op.finish(undefined, "Client disconnected.");
     for (const done of this.screens.values()) done({ text: "Client disconnected.", fail: true });
     for (const done of this.pending.values()) done(false);
     await Promise.allSettled([...this.sessions.values()].map(s => s.close()));
@@ -340,7 +364,7 @@ export class Provider {
   // The ACP launcher runs in the user's GUI context. This private message
   // never enters T3's ACP stream. Only approved jobs and permission checks
   // reach it, and a cancelled job cannot receive a later result.
-  desktop(input: object, signal: AbortSignal) {
+  desktop(input: object, signal: AbortSignal, sessionId?: string) {
     signal.throwIfAborted();
     const id = crypto.randomUUID();
     return new Promise<Out>(resolve => {
@@ -357,7 +381,7 @@ export class Provider {
       };
       this.screens.set(id, done);
       signal.addEventListener("abort", cancel, { once: true });
-      this.send({ local: "desktop", id, input });
+      this.send({ local: "desktop", sessionId, id, input });
     });
   }
 
@@ -376,6 +400,25 @@ export class Provider {
   }
 
   async handle(method: string, p: any) {
+    if (method === "uniichat/note") {
+      const memory = validateNote(p.memory);
+      const key = noteId(memory);
+      const user = Billing.here(Chat.cloud, this.account);
+      const chat = Chat.open(user);
+      if (!chat) throw Error("The account host is restarting.");
+      chat.posts++;
+      try {
+        return await Chat.writing(chat, async () => {
+          if (Cloud.act_get(chat.acct, key)) return { saved: true, duplicate: true };
+          const msg = Chat.push(chat, null, "note", memory, [], false, key);
+          await Disk.synced();
+          return { saved: true, id: msg.id, duplicate: false };
+        });
+      } finally {
+        chat.posts--;
+        Chat.free(chat);
+      }
+    }
     if (method === "initialize") return {
       protocolVersion: 1, agentInfo: { name: "UniiChat", version: "1.0.0" }, authMethods: [],
       agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { image: true, audio: true, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {} } },
@@ -384,7 +427,7 @@ export class Provider {
       const id = method === "session/new" ? crypto.randomUUID() : p.sessionId;
       if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error("Invalid session ID.");
       if (!path.isAbsolute(p.cwd)) throw Error("ACP requires an absolute project directory.");
-      const session = new Session(id, p.cwd, this, p.mcpServers ?? []);
+      const session = new Session(id, p.cwd, this, p.mcpServers ?? [], p._meta?.uniiRemote === true, p._meta?.uniiHome, p._meta?.uniiMac);
       // Sessions are transport handles only. Even a pre-upgrade session
       // resumes the account, never a path supplied by the client.
       if (Chat.cloud) {
@@ -419,6 +462,8 @@ export class Provider {
   }
 
   async receive(msg: any) {
+    if (msg.local === "operationResult") return this.operations.get(msg.id)?.finish(msg.value,msg.error);
+    if (msg.local === "modelEvent") return this.operations.get(msg.id)?.emit?.(msg.event);
     if (msg.local === "result") {
       this.screens.get(msg.id)?.(msg.out);
       return;

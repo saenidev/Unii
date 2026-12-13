@@ -65,6 +65,9 @@ test("a second client waits, sees the first answer, and uses its own workspace",
   const second = b.prompt("beta");
   await Bun.sleep(20);
   expect(calls.length).toBe(1);
+  const conflict = await Chat.act(a.s.chat!, "cross-view", { $:"say", req:new Request("http://localhost/", { method:"POST",body:"outside" }), sizes:"" }, "");
+  expect(conflict.status).toBe(409);
+  expect((await Chat.act(a.s.chat!, "cross-goal", { $:"goal", text:"outside" }, "")).status).toBe(409);
   release.resolve();
   expect(await first).toBe("reply-1");
   expect(await second).toBe("reply-2");

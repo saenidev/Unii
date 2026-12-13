@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "test": "bun test --isolate",
-    "build": "bun run web && mkdir -p dist && cd dist && bun build --compile ../T3.ts --outfile uniichat-t3 && bun build --compile ../Term.ts --outfile unii",
+    "build": "bun run web && mkdir -p dist && cd dist && bun build --compile ../T3.ts --outfile uniichat-t3 && bun build --compile ../Term.ts --outfile unii && bun build --compile ../MemoryMcp.ts --outfile uniichat-memory",
+    "memory:mcp": "bun --no-env-file MemoryMcp.ts",
     "install:t3": "bun run build && bun --no-env-file Install.ts",
     "check": "bun run typecheck && bun run test && bun run build",
     "acp": "bun --no-env-file T3.ts --acp",
@@ -12,7 +13,9 @@
     "web": "bun build web/src/main.ts --outfile web/app.js --target browser"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "re2js": "2.11.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

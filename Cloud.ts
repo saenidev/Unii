@@ -96,6 +96,12 @@ create index if not exists acts_big on acts (at) where ans <> '{}';
 
 export namespace Cloud {
 
+  // A private deployment can allow just the account bound to its provider.
+  function allowed(who: string): boolean {
+    const only = process.env.UNII_ALLOWED_ACCOUNT;
+    return !only || only === who;
+  }
+
   // the server's processes share it (Server.ts, Disk.db)
   export function open(change: Cloud["change"], signed: Cloud["signed"], post: Cloud["post"]): Cloud {
     const file = path.join(config.DIR, "cloud.db");
@@ -126,7 +132,8 @@ export namespace Cloud {
 
   export function who(cloud: Cloud, req: Request): User | null {
     const sql = "select id, name from sessions where hash = ?";
-    return cloud.db.query(sql).get(Cloud.hash(Cloud.token(req))) as User | null;
+    const user = cloud.db.query(sql).get(Cloud.hash(Cloud.token(req))) as User | null;
+    return user && allowed(user.name) ? user : null;
   }
 
   // one signed in somewhere, by id
@@ -332,6 +339,7 @@ export namespace Cloud {
           const error = "Type just your email (you@mail.com)" + (github === null ? "." : " or your GitHub handle (@name).");
           return Response.json({ error }, { status: 400 });
         }
+        if (!allowed(who)) return Response.json({ error: "This is a private account host." }, { status: 403 });
         const refused = Cloud.link_ask(cloud, who, Cloud.net(Cloud.ip(req) ?? ""));
         if (refused !== null) {
           return Response.json({ error: refused }, { status: 429 });
@@ -351,7 +359,7 @@ export namespace Cloud {
           return Cloud.confirm(cloud, req);
         }
         const link = Cloud.ticket_read(cloud, t, false);
-        if (link === null) {
+        if (link === null || !allowed(link.who)) {
           return Cloud.expired();
         }
         if (link.session !== null) {
@@ -435,7 +443,7 @@ export namespace Cloud {
     const typed = String(form.get("code") ?? "").replace(/\D/g, "");
     const github = String(form.get("github") ?? "");
     const link = Cloud.ticket_read(cloud, t, false);
-    if (link === null || link.session === null) {
+    if (link === null || link.session === null || !allowed(link.who)) {
       return Cloud.expired();
     }
     if (typed !== Cloud.code(link.session)) {

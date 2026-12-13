@@ -37,7 +37,7 @@ export function parseCommand(text: string): Command | null {
   return bare ? { name: bare[1].toLowerCase(), arg: bare[2]?.trim() ?? "" } : null;
 }
 
-const file = (s: Session, name: string) => path.resolve(s.cwd, name.replace(/^(['"])(.*)\1$/, "$2").replace(/^~(?=\/|$)/, os.homedir()));
+const file = (s: Session, name: string) => path.resolve(s.cwd, name.replace(/^(['"])(.*)\1$/, "$2").replace(/^~(?=\/|$)/, s.clientHome ?? os.homedir()));
 const pretty = (text: string) => "\n\n~~~text\n" + text.replaceAll("~~~", "~ ~ ~") + "\n~~~";
 function output(chat: LiveChat, kind: "tree" | "export", user: string) {
   const root = path.join(config.DIR, "exports", chat.acct.user);
@@ -63,6 +63,36 @@ function outline(s: Session, chat: LiveChat) {
   return pretty(rows.join("\n") || "No messages yet.");
 }
 
+export async function prepareHistory(dirs: string[], words: string[], since: string, done: Import.Done, count:number, compactor:string, signal:AbortSignal) {
+  const go = words.includes("go");
+  const sessions: Import.Session[] = [];
+  for (const source of dirs) {
+    if (!fs.existsSync(source)) throw Error("Missing chat source " + source);
+    const files = fs.statSync(source).isDirectory() ? fs.readdirSync(source, { recursive: true, withFileTypes: true })
+      .filter(e => e.isFile() && e.name.endsWith(".jsonl") && !e.parentPath.includes("/subagents"))
+      .map(e => path.join(e.parentPath, e.name)) : [source];
+    for (const name of files) {
+      signal.throwIfAborted();
+      if (/\.(zip|json)$/i.test(name)) sessions.push(...await Import.import_export(Bun.file(name)));
+      else if (/\.jsonl$/i.test(name)) {
+        const session = await Import.import_session(Bun.file(name), "log");
+        if (session) sessions.push(session);
+      } else throw Error("Expected .jsonl, .zip, .json or a folder.");
+    }
+  }
+  const want: Import.Want = { since, tools: words.includes("tools"), off: [] };
+  const shown = Import.import_plan(sessions, want, done, count).sessions;
+  want.off = shown.filter((_, i) => words.includes("-#" + (i + 1))).map(Import.import_id);
+  const plan = Import.import_plan(sessions, want, done, count);
+  const total = Import.import_count(plan.msgs, "new ");
+  if (!plan.msgs) return { text: "No new messages to import." };
+  if (!go) {
+    const list = words.includes("sessions") ? pretty(shown.map((x, i) => "#" + (i + 1) + " " + Import.import_line(x)).join("\n")) : "";
+    return { text: total + ". Nothing imported. Add go to append and summarize using " + compactor + "." + list };
+  }
+  return { total, picked: plan.picked };
+}
+
 async function history(s: Session, chat: LiveChat, arg: string): Promise<string> {
   if (!arg) return "Choose a Claude or Codex folder, JSONL log, exported ZIP or conversations.json. Use /unii import <path> for a preview. Add go to import. You can also specify claude or chatgpt.";
   if (/^(pause|resume)$/.test(arg)) {
@@ -77,37 +107,16 @@ async function history(s: Session, chat: LiveChat, arg: string): Promise<string>
     /^chatgpt$/i.test(w) ? ["~/.codex/sessions", "~/.codex/archived_sessions"] : [w]).map(w => file(s, w));
   const go = words.includes("go");
   if (!await s.allow(go ? "Import selected chats into shared memory and summarize them" : "Preview selected local chat histories", { paths: dirs, go }, go ? "other" : "read")) return "Import declined.";
-  const sessions: Import.Session[] = [];
-  for (const source of dirs) {
-    if (!fs.existsSync(source)) throw Error("Missing chat source " + source);
-    const files = fs.statSync(source).isDirectory() ? fs.readdirSync(source, { recursive: true, withFileTypes: true })
-      .filter(e => e.isFile() && e.name.endsWith(".jsonl") && !e.parentPath.includes("/subagents"))
-      .map(e => path.join(e.parentPath, e.name)) : [source];
-    for (const name of files) {
-      s.abort.signal.throwIfAborted();
-      if (/\.(zip|json)$/i.test(name)) sessions.push(...await Import.import_export(Bun.file(name)));
-      else if (/\.jsonl$/i.test(name)) {
-        const session = await Import.import_session(Bun.file(name), "log");
-        if (session) sessions.push(session);
-      } else throw Error("Expected .jsonl, .zip, .json or a folder.");
-    }
-  }
-  const want: Import.Want = { since, tools: words.includes("tools"), off: [] };
   const done = Chat.done(chat);
-  const shown = Import.import_plan(sessions, want, done, chat.mem.count).sessions;
-  want.off = shown.filter((_, i) => words.includes("-#" + (i + 1))).map(Import.import_id);
-  const plan = Import.import_plan(sessions, want, done, chat.mem.count);
-  const total = Import.import_count(plan.msgs, "new ");
-  if (!plan.msgs) return "No new messages to import.";
-  if (!go) {
-    const list = words.includes("sessions") ? pretty(shown.map((x, i) => "#" + (i + 1) + " " + Import.import_line(x)).join("\n")) : "";
-    return total + ". Nothing imported. Add go to append and summarize using " + config.COMPACTOR.model + "." + list;
-  }
+  const plan = s.remote ? await s.api.operation(s.id,"import",{dirs,words,since,done,count:chat.mem.count,compactor:config.COMPACTOR.model},s.abort.signal)
+    : await prepareHistory(dirs,words,since,done,chat.mem.count,config.COMPACTOR.model,s.abort.signal);
+  if (plan.text) return plan.text;
+  const total = plan.total;
   const temp = path.join(chat.mem.dir, crypto.randomUUID() + ".import");
   const fh = await fs.promises.open(temp, "wx+", 0o600);
   try {
     fs.unlinkSync(temp);
-    for await (const chunk of Import.import_body(plan.picked)) {
+    for await (const chunk of (s.remote ? plan.chunks : Import.import_body(plan.picked))) {
       s.abort.signal.throwIfAborted();
       await fh.writeFile(chunk);
     }
@@ -135,8 +144,8 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       const result = await s.host.call("mcp_list", { server, tool }, s.abort.signal);
       return say(pretty(result.text));
     }
-    case "tree": return say(output(chat, "tree", s.api.account) + outline(s, chat));
-    case "export": return say(output(chat, "export", s.api.account));
+    case "tree": return say((s.remote ? "[Open the memory tree](" + config.SITE + "/tree)" : output(chat, "tree", s.api.account)) + outline(s, chat));
+    case "export": return say(s.remote ? "[Download the account export](" + config.SITE + "/export)" : output(chat, "export", s.api.account));
     case "history": {
       const n = Math.min(100, Math.max(1, Number.parseInt(arg, 10) || 12));
       const rows = [];
@@ -183,8 +192,8 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       return say("Selected " + Pick.label(next));
     }
     case "computer":
-      if (arg === "status" && process.platform === "darwin") return say((await s.api.desktop({ action: "permissions" }, s.abort.signal)).text);
-      if (arg === "on" && process.platform === "darwin") {
+      if (arg === "status" && s.mac) return say((await s.api.desktop({ action: "permissions" }, s.abort.signal, s.id)).text);
+      if (arg === "on" && s.mac) {
         s.computer = await s.allow("Allow screen actions in this T3 session", { device: "t3" });
       } else if (arg === "off") s.computer = false;
       return say(s.computer ? "Mac control enabled for this session. macOS Accessibility and Screen Recording permissions are required." :
@@ -194,7 +203,9 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       if (!arg) return say("Supply a file path.");
       const location = file(s, arg);
       if (!await s.allow("Read " + name + " attachment", { path: location }, "read")) return say("Attachment declined.");
-      const data = await fs.promises.readFile(location);
+      const local = s.remote ? await s.api.operation(s.id, "attachment", {path:location,kind:name}, s.abort.signal) : undefined;
+      if (s.remote && name === "voice") return local;
+      const data = s.remote ? Buffer.from(local, "base64") : await fs.promises.readFile(location);
       if (name === "voice") return voice(data, Bun.file(location).type, s.abort.signal);
       const key = await Memory.image_add(mem, data);
       if (!key) throw Error("Unsupported image.");

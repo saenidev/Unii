@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 process.umask(0o077);
 const root = process.env.UNII_INSTALL_DIR ?? path.join(os.homedir(), ".config", "uniichat");
-const bins = ["uniichat-t3", "unii"];
+const bins = ["uniichat-t3", "unii", "uniichat-memory"];
 const digest = createHash("sha256");
 for (const name of bins) {
   for await (const data of fs.createReadStream(path.join(import.meta.dir, "dist", name))) digest.update(data);
@@ -29,8 +29,21 @@ if (fs.lstatSync(current, { throwIfNoEntry: false }) && !fs.lstatSync(current).i
 }
 const launcher = '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\n';
 const wrappers: Record<string, string> = {
-  "uniichat-acp": launcher + 'exec ./current/uniichat-t3 --acp "$@"\n',
-  "control": launcher + 'case "$1" in\n  start|login|stop|status) exec ./current/uniichat-t3 "--$1" ;;\n  *) echo "Usage: control start|login|stop|status" >&2; exit 2 ;;\nesac\n',
+  "uniichat-acp": launcher + 'if [ -s remote ]; then exec ./current/uniichat-t3 --remote "$(cat remote)"; fi\nexec ./current/uniichat-t3 --acp "$@"\n',
+  "control": launcher + `if [ -s remote ]; then
+  host=$(cat remote)
+  case "$host" in ""|-*|*[!A-Za-z0-9.-]*) exit 2 ;; esac
+  case "$1" in
+    status|start|stop) exec ssh -T -o BatchMode=yes "$host" "systemctl --user $1 uniichat.service" ;;
+    login) exec ssh -T -o BatchMode=yes "$host" 'set -a; . ~/.config/uniichat/host.env; UNII_MANAGED_HOST=1 ~/.local/bin/uniichat-t3 --login' ;;
+    *) exit 2 ;;
+  esac
+fi
+case "$1" in
+  start|login|stop|status) exec ./current/uniichat-t3 "--$1" ;;
+  *) echo "Usage: control start|login|stop|status" >&2; exit 2 ;;
+esac
+`,
 };
 for (const [name, content] of Object.entries(wrappers)) {
   const file = path.join(root, name);

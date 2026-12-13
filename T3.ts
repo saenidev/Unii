@@ -6,10 +6,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs, parseEnv } from "node:util";
 import { createInterface } from "node:readline";
+import { accountSocket } from "./Note.ts";
 
 process.umask(0o077);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
-  home: { type: "string" }, port: { type: "string" }, account: { type: "string" },
+  remote: { type: "string" }, bridge: { type: "boolean" }, home: { type: "string" }, port: { type: "string" }, account: { type: "string" },
   host: { type: "boolean" }, start: { type: "boolean" }, stop: { type: "boolean" },
   login: { type: "boolean" }, acp: { type: "boolean" }, status: { type: "boolean" },
 } });
@@ -21,8 +22,8 @@ if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw Error("Invali
 fs.mkdirSync(home, { recursive: true, mode: 0o700 });
 const scope = Bun.hash(home).toString(16);
 const label = "dev.uniichat.t3." + scope;
-const socket = path.join(home, "acp-" + Bun.hash(account).toString(16) + ".sock");
-const site = "http://localhost:" + port;
+const socket = accountSocket(home, account);
+const site = process.env.UNII_SITE || "http://localhost:" + port;
 const output = path.join(home, "t3.log");
 const errors = path.join(home, "t3.err");
 const args = ["--host", "--home", home, "--port", String(port), "--account", account];
@@ -39,14 +40,17 @@ function connect(): Promise<net.Socket | null> {
 }
 
 async function runHost() {
+  if (process.env.UNII_ALLOWED_ACCOUNT && process.env.UNII_ALLOWED_ACCOUNT !== account) {
+    throw Error("Refusing to run with mismatched web and ACP accounts.");
+  }
   if (await connect()) throw Error("An account host is already running");
-  process.env.PATH = ["/opt/homebrew/bin", path.join(os.homedir(), ".local/bin"), "/usr/local/bin", process.env.PATH].join(":");
+  process.env.PATH = [path.join(os.homedir(), ".local/share/uniichat/runtime/node_modules/.bin"), "/opt/homebrew/bin", path.join(os.homedir(), ".local/bin"), "/usr/local/bin", process.env.PATH].join(":");
   Object.assign(process.env, {
-    UNII_DIR: home, UNII_SITE: site, UNII_NO_TELEMETRY: "1", UNII_LOCAL_VOICE: "1", UNII_COMPUTER_HOME: home,
-    UNII_VENDORS: "codex,claude-api,antigravity",
-    UNII_MODELS: "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,agy-opus-5.5",
-    UNII_PICK: "codex:gpt-6.3-astra:medium:slow",
-    UNII_COMPACTOR: "claude-api:opus-5.5:low:slow",
+    UNII_DIR: home, UNII_SITE: site, UNII_NO_TELEMETRY: "1", UNII_LOCAL_VOICE: process.env.UNII_LOCAL_VOICE ?? (mac ? "1" : "0"), UNII_COMPUTER_HOME: home,
+    UNII_VENDORS: process.env.UNII_VENDORS ?? "codex,claude-api,antigravity",
+    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,agy-opus-5.5",
+    UNII_PICK: process.env.UNII_PICK ?? "codex:gpt-6.3-astra:medium:slow",
+    UNII_COMPACTOR: process.env.UNII_COMPACTOR ?? "claude-api:opus-5.5:low:slow",
   });
   // The registered provider never forwards ambient service credentials.
   for (const key of ["OPENAI_API_KEY","ANTHROPIC_API_KEY","APNS_KEY","RESEND_API_KEY","UNII_AFTER","UNII_WORKER"]) delete process.env[key];
@@ -84,6 +88,9 @@ async function runHost() {
 async function ensure() {
   const active = await connect();
   if (active) return active;
+  if (process.env.UNII_MANAGED_HOST === "1") {
+    throw Error("The managed UniiChat host is offline. Check the user service.");
+  }
   if (mac) {
     const job = Bun.spawnSync(["/bin/launchctl", "list", label]);
     if (job.exitCode !== 0) {
@@ -102,7 +109,17 @@ async function ensure() {
   throw Error("Could not start the UniiChat account host. Check " + errors);
 }
 
-if (values.host) {
+if (values.remote) {
+  process.env.PATH = ["/opt/homebrew/bin",path.join(os.homedir(),".local/bin"),process.env.PATH].join(":");
+  const { remote } = await import("./Remote.ts");
+  await remote(values.remote);
+} else if (values.bridge) {
+  const conn = await connect();
+  if (!conn) throw Error("Managed UniiChat account unavailable.");
+  conn.on("close", () => process.exit(0));
+  conn.pipe(process.stdout, { end: false });
+  process.stdin.pipe(conn);
+} else if (values.host) {
   await runHost();
 } else if (values.stop) {
   if (!mac) throw Error("Stop the foreground --host process.");

@@ -291,21 +291,28 @@ export function screen_input(scr: Screen, w: number, max: number, hint: string, 
 
 // the rows' texts, wrapped at ed.w columns (a character at a time); each
 // place of the cursor (before each character, and the end); the cursor's
+const layouts = new WeakMap<Ed, { text: string; width: number; rows: string[]; places: Place[] }>();
 function ed_layout(ed: Ed): { rows: string[]; places: Place[]; at: number } {
+  const previous = layouts.get(ed);
+  if (previous && previous.text === ed.text && previous.width === ed.w) {
+    const { rows, places } = previous;
+    return { rows, places, at: places.findIndex(p => p.pos >= ed.pos) };
+  }
   const rows = [""];
   const places: Place[] = [];
   let col = 0;
   let pos = 0;
   for (const g of Paint.text_graphemes(ed.text)) {
     const x = g === "\n" ? "" : Paint.text_clean(g);
-    if (g !== "\n" && col + Paint.text_width(x) > ed.w) {
+    const width = Paint.text_width(x);
+    if (g !== "\n" && col + width > ed.w) {
       rows.push("");
       col = 0;
     }
     places.push({ pos, row: rows.length - 1, col });
     pos += g.length;
     rows[rows.length - 1] += x;
-    col += Paint.text_width(x);
+    col += width;
     if (g === "\n") {
       rows.push("");
       col = 0;
@@ -316,6 +323,7 @@ function ed_layout(ed: Ed): { rows: string[]; places: Place[]; at: number } {
     col = 0;
   }
   places.push({ pos, row: rows.length - 1, col });
+  layouts.set(ed, { text: ed.text, width: ed.w, rows, places });
   return { rows, places, at: places.findIndex((p) => p.pos >= ed.pos) };
 }
 

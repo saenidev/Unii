@@ -89,6 +89,7 @@ export type Ask = Pick & {
   imgs?     : Img[];
   searches  : number;
   server    : string;
+  clientModel?: (ask: Ask, on: (event: Event) => void, signal: AbortSignal) => Promise<string>;
   bill?     : Bill;
   patient?  : boolean;
   yields?   : string;

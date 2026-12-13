@@ -342,7 +342,7 @@ export namespace Chat {
   // own (web search brings code execution), sent its whole input again
   export function share(chat: Chat): Share {
     const system = Tools.system(MASTER);
-    return { ...Pick.ask(chat.pick), system, searches: 0, server: "" };
+    return { ...Pick.ask(chat.pick), system, searches: 0, server: "", clientModel: chat.tools.clientModel };
   }
 
   // at rest (nothing runs): pays, and lets go of a chat nobody views;
@@ -401,6 +401,8 @@ export namespace Chat {
       images.push(name);
       at += size;
     }
+    // A T3 turn may have started while the request body was uploading.
+    if (chat.observe) return { error: "Wait for the active T3 turn to finish.", status: 409 };
     await Chat.writing(chat, async () => Chat.take(chat, await Chat.text(chat, body, at, images, id)));
     return {};
   }
@@ -1234,6 +1236,7 @@ export namespace Chat {
       }
       case "goal": {
         const goal = msg.text === null ? null : String(msg.text);
+        if (chat.observe && goal !== null) return { error: "Wait for the active T3 turn to finish.", status: 409 };
         if (goal === chat.mem.goal) {
           return {};
         }
@@ -1281,6 +1284,11 @@ export namespace Chat {
   // billing, asked again after a balance read (a top-up lands there). Else
   // its body goes to a file unlinked once open, then its act is done
   export async function post(chat: Chat, id: string, msg: any): Promise<Answer> {
+    // Web and terminal messages must not inherit a running ACP client's
+    // project directory, permissions or MCP transports.
+    if (chat.observe && (msg.$ === "say" || msg.$ === "import")) {
+      return { error: "UniiChat is using a T3 workspace. Wait for that turn to finish or stop it before sending.", status: 409 };
+    }
     const disk = fs.statfsSync(config.DIR);
     if (disk.bavail * disk.bsize < SPARE) {
       return { error: FULL, status: 507 };
@@ -1307,6 +1315,7 @@ export namespace Chat {
           return await Chat.say(chat, id, msg.sizes.split(",").filter(Boolean).map(Number), body);
         }
         case "import": {
+          if (chat.observe) return { error: "Wait for the active T3 turn to finish.", status: 409 };
           return await Chat.writing(chat, () => Chat.ingest(chat, id, body));
         }
         case "voice": {

@@ -150,7 +150,12 @@ export namespace Agent {
     };
     const done = (async () => {
       try {
-        if (ask.vendor === "codex" || ask.vendor === "antigravity") {
+        if (ask.clientModel && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
+          end.text = await ask.clientModel(ask, on, run.abort.signal);
+          end.ok = true;
+        } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
+          throw Error("This model needs the Mac T3 client. Choose GPT-6.3 Astra or GPT-6.2 Sol on the VPS.");
+        } else if (ask.vendor === "codex" || ask.vendor === "antigravity") {
           end.text = await subscription(ask, on, run.abort.signal);
           end.ok = true;
         } else if (ask.vendor === "claude-api") {

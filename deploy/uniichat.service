@@ -1,0 +1,32 @@
+[Unit]
+Description=UniiChat private account host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.unii
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=UNII_MANAGED_HOST=1
+Environment=UNII_TOOLS_PORT=18792
+Environment=UNII_COMPACTOR=codex:gpt-6.2-sol:low:slow
+Environment=UNII_SUMMARY_JOBS=2
+Environment=UNII_REQUIRE_CLIENT_MODELS=1
+Environment=UNII_ALLOWED_ACCOUNT=local@unii.invalid
+EnvironmentFile=%h/.config/uniichat/host.env
+ExecStart=%h/.local/bin/uniichat-t3 --host
+StandardOutput=append:%h/.unii/t3.log
+StandardError=append:%h/.unii/t3.err
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryHigh=1800M
+MemoryMax=3G
+TasksMax=384
+
+[Install]
+WantedBy=default.target

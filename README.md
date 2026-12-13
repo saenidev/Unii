@@ -8,7 +8,8 @@ projects, model switches, the terminal and the browser. Choose **UniiChat**
 in T3's model picker, then send `/unii help`. For local builds use
 `bun install --frozen-lockfile` and `bun run check`.
 
-The upstream overview and standalone server instructions follow.
+See [the private VPS and memory connector guide](HOSTING.md) for the shared
+account deployment. The upstream overview and standalone server instructions follow.
 
 [▶ Watch the announcement video](https://x.com/VictorTaelin/status/2108200878553588091)
 

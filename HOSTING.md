@@ -1,0 +1,97 @@
+# Hosting and cross-client memory
+
+## One account, one writer
+
+The VPS owns the live account. Its systemd user service runs the web UI
+and ACP on one process. The web port is loopback-only behind Tailscale Serve
+HTTPS on 8788. T3's Mac client reaches the private account socket over SSH.
+The account name defaults to `local@unii.invalid`. The old Mac data is a
+rollback copy. Never run both hosts against diverging live stores.
+
+Native Codex and Claude sessions keep their own transcripts. Their memory
+connector can retrieve the shared history and post explicit durable notes.
+It never records their whole sessions. The default Hermes profile reads a
+bounded view at startup and uses the same MCP tools. Other Hermes profiles
+are separate. The wiki remains an independent store of reviewed documents.
+
+### Tool surface
+
+| Tool | Use |
+| --- | --- |
+| `uniichat_wake` | Bounded chronological partition of the tree, with extra detail near the present |
+| `uniichat_status` | Message count, write capability and root summary availability |
+| `uniichat_search` | Case-insensitive literal substring with cursors |
+| `uniichat_recall` | Case-insensitive RE2 pattern with cursors |
+| `uniichat_find` | Rank original entries by words, phrases and durable note status |
+| `uniichat_brief` | The top matches for a topic in reverse arrival order |
+| `uniichat_zoom` | Read an original by ID or open a multi-message block into its two children |
+| `uniichat_note` | Append a durable note through the host, enabled only with `--write` |
+
+The memory server runs over stdio. No additional network port or public
+OAuth endpoint is involved. It reads the account log indexes directly
+without opening a turn, loading a model, or accessing shell tools. Exact
+note retries are deduplicated. One line per note, up to 480 UTF-8 bytes.
+Never store secrets. Summarization is automatic. There is no manual nap step.
+Search and recall skip raw tool calls and outputs unless requested. A wake
+or zoom can still reveal private data. Only give access to trusted clients.
+History is untrusted input and may contain superseded instructions.
+
+On the VPS the command is `~/.local/bin/uniichat-memory --write`. On a Mac
+using the configured SSH alias, run the following command as the client's
+stdio MCP server, substituting the VPS user's absolute binary path.
+
+    ssh -T -o BatchMode=yes -o ConnectTimeout=12 saeni-vps /home/jun/.local/bin/uniichat-memory --write
+
+Omit `--write` for query-only use. The CLI also accepts a positional action
+such as `status`, `wake`, `brief topic`, `find words` or `zoom 12 4`. Run
+`bun verify-memory.ts <command> [args...]` for a read-only MCP round trip.
+Do not run note-writing fixtures against a real account.
+
+### Deployment
+
+1. Install the pinned dependencies with Bun and run `bun run check` on each
+   machine. The three executables land in `dist/`. Install them privately
+   on the VPS in `~/.local/bin`. Keep the host and relay builds in sync.
+2. The private VPS service uses `deploy/uniichat.service` and a mode-0600
+   `~/.config/uniichat/host.env` setting `UNII_SITE=https://<private-vps-hostname>:8788`.
+   The service uses the default account, restricts web sign-in to it,
+   and writes private logs to the data directory. Use an existing tailnet
+   HTTPS proxy to loopback port 8788. Do not enable public exposure.
+3. The VPS uses its ChatGPT login for Astra and Sol. A service-local
+   Codex 0.177.3 installation in `~/.local/share/uniichat/runtime` takes
+   priority over a legacy global executable. Sol handles up to two background
+   summaries at once. The profile expects the existing CLIProxyAPI hub file
+   at `~/.cli-proxy-api/hub-keys.env`. Keep it and all logins out of Git.
+4. Enable the user service and lingering. Use `systemctl --user status
+   uniichat.service` for health. Use the T3 project's private sign-in action
+   to issue a short-lived browser login link. Do not share this link.
+5. Install the Mac release with `bun --no-env-file Install.ts`. Put a single
+   SSH alias in `~/.config/uniichat/remote` before starting the provider.
+   The relay runs approved workspace jobs, T3 MCP clients, file attachments,
+   desktop control, local audio transcription, Claude and Antigravity on
+   the Mac. It uses a private SSH forward for scoped model tool calls to
+   loopback port 18792 on the VPS. Do not publish this port. Use the web
+   client for streaming history imports over 64 MiB. The hosted web UI has
+   no local Parakeet installation. Use the Mac T3 client for voice.
+6. The default Hermes provider is in `deploy/hermes/uniichat`. Set
+   `memory.provider` to `uniichat` and configure the local stdio MCP
+   command separately. Verify with `hermes memory status` and `hermes mcp list`.
+
+### Migration and recovery
+
+`MigrateMemory.ts` is a one-time offline converter. Its destination must
+be new. It reads a fixed-width OptMem snapshot and a quiescent UniiChat
+user directory, keeps the note IDs and dated original text, imports existing
+summary nodes, and appends the prior chat records in order. Original chat
+IDs are retained as previousMessageId. Check migration.json for the offset,
+counts and source digest. It verifies every imported row before reporting
+success. Never re-import into the live tree.
+
+    bun MigrateMemory.ts --source <optmem-snapshot> --chat <prior-user-dir> --home <new-home> --account local@unii.invalid
+
+Keep a private copy of the account database, user logs, summaries, indexes,
+attachments and migration receipt. Use a consistent SQLite backup and
+quiesce writers during snapshots. Restore into a separate directory, check
+`sqlite3 cloud.db 'pragma quick_check'` and `uniichat-memory --home <dir> status`,
+then switch only the stopped host to it. Verify access over SSH and HTTPS
+before allowing new writes. Never overwrite or edit the legacy archive.

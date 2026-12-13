@@ -92,6 +92,7 @@ export type Tools = {
   // Embedded clients can use the project root directly, without a main/ subfolder.
   workspace?: boolean;
   host?: HostTools;
+  clientModel?: Ask["clientModel"];
   mem     : Memory;
   devices : Map<string, Device>;
   agents  : Map<string, Agent>;
@@ -231,7 +232,7 @@ export namespace Tools {
 
   // this process's tools URL
   export function base(): string {
-    HTTP ??= Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: Tools.fetch });
+    HTTP ??= Bun.serve({ port: Number(process.env.UNII_TOOLS_PORT || 0), hostname: "127.0.0.1", idleTimeout: 0, fetch: Tools.fetch });
     return "http://127.0.0.1:" + HTTP.port + "/";
   }
 
@@ -598,11 +599,11 @@ export namespace Tools {
         const system = Tools.system(SUB);
         const blocks = [...agent.view, Tools.devices(tools), log];
         const effort = role.effort ?? run.effort;
-        return { ...run, effort, system, blocks, searches: SEARCHES, server, bill };
+        return { ...run, effort, system, blocks, searches: SEARCHES, server, bill, clientModel: tools.clientModel };
       }
       case "hands": {
         const system = Tools.system(HANDS.replace("{device}", role.device));
-        return { ...run, system, blocks: [...agent.view, log], searches: 0, server, bill };
+        return { ...run, system, blocks: [...agent.view, log], searches: 0, server, bill, clientModel: tools.clientModel };
       }
     }
   }
