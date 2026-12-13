@@ -42,6 +42,9 @@ AskAI.ts (model calls and the cache).
 Run it
 ------
 
+For this Mac's T3 Code project with ChatGPT, Claude and Antigravity,
+see [the local setup](T3.md). The standalone server below uses API keys.
+
 You need [Bun](https://bun.sh) and an Anthropic API key (or an OpenAI
 one, below).
 

@@ -106,6 +106,8 @@ body.account footer > :not(#toast) { display: none; }
 #pick button { padding: 0 6px; border-radius: 6px; }
 #pick button:hover { background: var(--block); color: var(--ink); }
 #pick .dot { color: var(--soft); }
+#pick select { font: inherit; color: inherit; background: var(--paper); border: 0; border-radius: 6px; cursor: pointer; min-width: 0; padding: 2px; }
+#pick select:hover { background: var(--block); color: var(--ink); }
 
 .composer { width: min(var(--col), 100%); margin: 0 auto; display: flex; align-items: flex-end; gap: 10px; border: 1px solid var(--frame); border-radius: 24px; padding: 7px 7px 7px 20px; background: var(--lift); box-shadow: var(--shadow); }
 .composer:focus-within { border-color: var(--soft); }

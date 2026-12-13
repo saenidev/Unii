@@ -544,10 +544,10 @@ export function view_pick(v: View): Knob[] {
     return [];
   }
   const { model, effort, speed } = v.pick;
-  const rate  = Price.rate(Pick.ask(v.pick).model);
+  const rate  = v.bills ? Price.rate(Pick.ask(v.pick).model) : undefined;
   const price = rate === undefined ? "" : ": $" + rate.input + "/M tokens in, $" + rate.output + "/M out";
   return [
-    { text: model, move: "model", hint: model + price },
+    { text: model, move: "model", hint: (Pick.model(v.pick.vendor, model)?.title ?? model) + price },
     { text: effort, move: "effort", hint: effort + " effort: how long it thinks first; more is smarter, slower and costs more" },
     { text: speed, move: "speed", hint: speed + ": ×" + Price.times(speed) + " the price" },
   ];

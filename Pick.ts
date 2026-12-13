@@ -1,7 +1,7 @@
 // Pick
 // ====
-// What a chat's calls run on, kept in its log: a vendor (claude-api,
-// openai-api), a model of its, an effort and a speed; label
+// What a chat's calls run on, kept in its log: a vendor,
+// a model of its, an effort and a speed; label
 // vendor:model:effort:speed. A chat that saved none takes the config's
 // (`def`). A move steps one part along the picks that differ in it
 // (`options`), wrapping (up and down stop at the ends): next, prev and
@@ -27,7 +27,7 @@ export type Pick = {
 export type Move = "next" | "prev" | "model" | "up" | "down" | "effort" | "speed";
 
 // a model: as shown, as the vendor names it, its speeds
-export type Model = { label: string; id: string; speeds: string[] };
+export type Model = { label: string; id: string; speeds: string[]; efforts?: string[]; title?: string };
 
 // what a server offers: vendors, and models by label
 export type Offer = { vendors: Vendor[]; models: string[] };
@@ -35,9 +35,10 @@ export type Offer = { vendors: Vendor[]; models: string[] };
 // Constants
 // =========
 
-export const VENDORS: Vendor[] = ["claude-api", "openai-api"];
+export const VENDORS: Vendor[] = ["claude-api", "openai-api", "codex", "antigravity"];
 
-const OPUS  : Model = { label: "opus-5.5",   id: "claude-opus-5-5",   speeds: ["slow", "fast"] };
+const OPUS  : Model = { label: "opus-5.5",   id: "claude-opus-5-5",   speeds: ["slow", "fast"], title: "Claude Opus 5.5" };
+const FABLE : Model = { label: "fable-5.2",  id: "claude-fable-5-2",  speeds: ["slow"], title: "Claude Fable 5.2" };
 const SONNET: Model = { label: "sonnet-5.5", id: "claude-sonnet-5-5", speeds: ["slow"] };
 const HAIKU : Model = { label: "haiku-5.5",  id: "claude-haiku-5-5",  speeds: ["slow"] };
 const OPENAI: Model[] = [
@@ -48,8 +49,16 @@ const OPENAI: Model[] = [
 
 // each vendor's models, at the speeds it runs them
 const MODELS: Record<Vendor, Model[]> = {
-  "claude-api": [OPUS, SONNET, HAIKU],
+  "claude-api": [OPUS, FABLE, SONNET, HAIKU],
   "openai-api": OPENAI,
+  codex: [
+    { label: "gpt-6.3-astra", id: "gpt-6.3-astra", speeds: ["slow"], title: "ChatGPT · GPT-6.3 Astra" },
+    { label: "gpt-6.2-sol", id: "gpt-6.2-sol", speeds: ["slow"], title: "ChatGPT · GPT-6.2 Sol" },
+  ],
+  antigravity: [
+    { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
+    { label: "agy-opus-5.5", id: OPUS.id, speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Opus 5.5" },
+  ],
 };
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -70,7 +79,9 @@ export namespace Pick {
   export function on(pick: Pick, vendor: Vendor, model: Model): Pick {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
-    return { ...pick, vendor, model: model.label, speed };
+    const efforts = model.efforts ?? EFFORTS;
+    const effort = efforts.includes(pick.effort) ? pick.effort : efforts.at(-1)!;
+    return { vendor, model: model.label, speed, effort };
   }
 
   // the models offered (by label) of these vendors, each with its vendor
@@ -80,7 +91,8 @@ export namespace Pick {
 
   // each with the part the move steps
   export function options(pick: Pick, move: Move, { vendors, models }: Offer): Array<[string, Pick]> {
-    const speeds = Pick.model(pick.vendor, pick.model)?.speeds ?? [];
+    const model = Pick.model(pick.vendor, pick.model);
+    const speeds = model?.speeds ?? [];
     const all = (vs: Vendor[]) => Pick.models(vs, models).map(([v, m]): [string, Pick] => [m.label, Pick.on(pick, v, m)]);
     switch (move) {
       case "next":
@@ -91,7 +103,7 @@ export namespace Pick {
       case "up":
       case "down":
       case "effort": {
-        return EFFORTS.map((effort) => [effort, { ...pick, effort }]);
+        return (model?.efforts ?? EFFORTS).map((effort) => [effort, { ...pick, effort }]);
       }
       case "speed": {
         return speeds.map((speed) => [speed, { ...pick, speed }]);
@@ -124,7 +136,7 @@ export namespace Pick {
   // as the chat runs it; null: none
   export function read(x: any, offer: Offer): Pick | null {
     const model = offer.vendors.includes(x.vendor) && offer.models.includes(x.model) ? Pick.model(x.vendor, x.model) : undefined;
-    if (model === undefined || !EFFORTS.includes(x.effort) || !model.speeds.includes(x.speed)) {
+    if (model === undefined || !(model.efforts ?? EFFORTS).includes(x.effort) || !model.speeds.includes(x.speed)) {
       return null;
     }
     return { vendor: x.vendor, model: x.model, effort: x.effort, speed: x.speed };

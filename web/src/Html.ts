@@ -8,6 +8,7 @@
 
 import * as Call from "../../Call.ts";
 import * as Md from "../../Md.ts";
+import { Pick, type Offer } from "../../Pick.ts";
 import * as Theme from "../../Theme.ts";
 import * as View from "../../View.ts";
 
@@ -106,8 +107,15 @@ function images_html(names: string[]): string {
 
 // the line over the message box: fold/unfold (none on an agent's page),
 // a rule, then the pick's knobs
-export function pick_html(fold: string | null, on: boolean, knobs: View.Knob[]): string[] {
-  const parts = knobs.map((k) => `<button title="${esc(k.hint)}"${act_html({ $: "Move", move: k.move })}>${esc(k.text)}</button>`);
+export function pick_html(fold: string | null, on: boolean, knobs: View.Knob[], offer: Offer): string[] {
+  const parts = knobs.map((k) => {
+    if (k.move === "model") {
+      const choices = Pick.models(offer.vendors, offer.models).map(([, m]) =>
+        `<option value="${esc(m.label)}"${m.label === k.text ? " selected" : ""}>${esc(m.title ?? m.label)}</option>`);
+      return `<select aria-label="Provider and model">${choices.join("")}</select>`;
+    }
+    return `<button title="${esc(k.hint)}"${act_html({ $: "Move", move: k.move })}>${esc(k.text)}</button>`;
+  });
   const all = fold === null ? [] : [`<button class="all"${act_html({ $: "Fold", on })}>${esc(fold)}</button>`];
   return [...all, `<span class="rule"></span>`, ...parts.flatMap((part, i) => (i === 0 ? [part] : [`<span class="dot">·</span>`, part]))];
 }

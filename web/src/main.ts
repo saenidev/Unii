@@ -16,6 +16,7 @@
 import * as Import from "../../Import.ts";
 import { theme_css } from "../../Theme.ts";
 import * as View from "../../View.ts";
+import { Pick } from "../../Pick.ts";
 import * as Html from "./Html.ts";
 
 // Types
@@ -206,6 +207,9 @@ function guest_say(text: string): void {
 // ====
 
 function chat(): void {
+  $("#pick").onchange = (ev) => {
+    if (ev.target instanceof HTMLSelectElement) act({ $: "Move", move: "model", to: ev.target.value });
+  };
   const file = $<HTMLInputElement>("input[type=file]");
   BOX.oninput = () => {
     if (!P.guest) {
@@ -916,7 +920,8 @@ function bars(): void {
   $(".mic").classList.toggle("rec", P.rec !== null);
   $(".composer").classList.toggle("off", !on);
   $(".composer").classList.toggle("rec", P.rec !== null);
-  markup($("#pick"), Html.pick_html(View.view_fold(v), v.fold === null, View.view_pick(v)));
+  const knobs = View.view_pick(v).filter(k => k.move !== "speed" || (v.pick && Pick.options(v.pick, "speed", v).length > 1));
+  markup($("#pick"), Html.pick_html(View.view_fold(v), v.fold === null, knobs, v));
   $("#tabs").hidden = tabs.length < 2;
   markup($("#tabs"), Html.tabs_html(tabs));
   import_bar();

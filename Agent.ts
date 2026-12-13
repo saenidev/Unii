@@ -33,6 +33,7 @@
 
 import { AskAI, type Grant, type Cost, type Ask, type Block, type Flight, type Try, type End, type Event, type Img, type Kind, type Say } from "./AskAI.ts";
 import { Anthropic } from "./Anthropic.ts";
+import { subscription } from "./Subscription.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Price, type Usage } from "./Price.ts";
 import { live_push } from "./View.ts";
@@ -149,7 +150,10 @@ export namespace Agent {
     };
     const done = (async () => {
       try {
-        if (ask.vendor === "claude-api") {
+        if (ask.vendor === "codex" || ask.vendor === "antigravity") {
+          end.text = await subscription(ask, on, run.abort.signal);
+          end.ok = true;
+        } else if (ask.vendor === "claude-api") {
           await Agent.loop(Anthropic.wire, run);
         } else {
           await Agent.loop(OpenAI.wire, run);
@@ -229,8 +233,10 @@ export namespace Agent {
   // has one request at a busy model however many it runs, and imports
   // share its room alike
   export async function step<S>(wire: Wire<S>, run: Run, key: string, make: (max: number) => unknown, items: Item[]): Promise<Step> {
-    const body = make(MAX);
-    const cost = Agent.worst(run.ask, JSON.stringify(body), items, () => wire.count(key, run.ask, body));
+    // A self-host has no billing and may use a model with no published API rate.
+    const cost = run.ask.bill
+      ? Agent.worst(run.ask, JSON.stringify(make(MAX)), items, () => wire.count(key, run.ask, make(MAX)))
+      : { input: 0, token: 0, exact: null };
     const signal = run.abort.signal;
     const model = run.ask.model;
     const own = run.ask.yields === undefined ? model : model + " " + run.ask.yields;

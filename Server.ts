@@ -119,6 +119,8 @@ type Chat = {
   writes: Promise<unknown>;
   held  : Array<() => void> | null;
   wallet: Wallet;
+  // An embedded client (ACP) owns this chat until it closes the session.
+  observe?: (event: Out) => void;
 };
 
 // a chat as it moves to another process (Chat.move): its user (an id:
@@ -269,7 +271,7 @@ export namespace Chat {
   // moving here takes what ran (`moved`); none opens as this process
   // gives its chats away (null). A chat is kept only once open whole, so
   // one that fails to (throws) is never left half open
-  export function open(user: User, moved: Moved | null = null, peer: Peer | null = null): Chat | null {
+  export function open(user: User, moved: Moved | null = null, peer: Peer | null = null, observe?: (event: Out) => void): Chat | null {
     const cloud = Chat.cloud;
     const old = Chat.chats.get(user.id);
     if (old !== undefined || (Main.given && moved === null)) {
@@ -297,7 +299,7 @@ export namespace Chat {
     const chat: Chat = {
       acct, mem, tools, pick, socks: new Set(), acts: new Map(), busy: false, posts: 1, call: null, model: "", check: null, asked: false, open: 0, sent: [], wait: [],
       halt: new AbortController(), live: [], calls: {}, eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, ending: null,
-      writes: Promise.resolve(), held: null, wallet,
+      writes: Promise.resolve(), held: null, wallet, observe,
     };
     // a saved pick not offered gave way: told once
     const saved = mem.pick === null ? null : Pick.label(mem.pick as Pick);
@@ -307,7 +309,7 @@ export namespace Chat {
       Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Pick.label(pick) + ".");
     }
     mem.pay = tools.pay = wallet.pay;
-    if (mem.count === 0) {
+    if (mem.count === 0 && !observe) {
       const hello = HELLO + "\n\n" + email_ask(cloud.billing.github !== null);
       Memory.push(mem, [{ kind: "unii", text: hello, line: HELLO_LINE }, { kind: "user", text: user.name }, { kind: "unii", text: SIGNED }]);
     }
@@ -324,7 +326,8 @@ export namespace Chat {
     cloud.billing.balance(user.id).then(async () => {
       Memory.pump(mem);
       Chat.progress(chat);
-      await Chat.resume(chat, work);
+      // After an interrupted ACP process, only the client may initiate a new turn.
+      if (!observe) await Chat.resume(chat, work);
     }).finally(() => {
       chat.posts -= 1;
       Chat.change(chat);
@@ -354,7 +357,7 @@ export namespace Chat {
       return;
     }
     Chat.cloud.billing.settle(acct.user);
-    if (chat.socks.size === 0) {
+    if (chat.socks.size === 0 && !chat.observe) {
       Tools.close(chat.tools);
       Memory.stop(chat.mem);
       Chat.chats.delete(acct.user);
@@ -1053,6 +1056,7 @@ export namespace Chat {
   // none is too large to hear the next tick in time.
 
   export function all(chat: Chat, msg: Out): void {
+    chat.observe?.(msg);
     chat.socks.forEach((sock) => Chat.send(sock, msg));
   }
 

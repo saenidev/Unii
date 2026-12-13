@@ -737,7 +737,8 @@ function row_cells(line) {
 }
 
 // Pick.ts
-var OPUS = { label: "opus-5.5", id: "claude-opus-5-5", speeds: ["slow", "fast"] };
+var OPUS = { label: "opus-5.5", id: "claude-opus-5-5", speeds: ["slow", "fast"], title: "Claude Opus 5.5" };
+var FABLE = { label: "fable-5.2", id: "claude-fable-5-2", speeds: ["slow"], title: "Claude Fable 5.2" };
 var SONNET = { label: "sonnet-5.5", id: "claude-sonnet-5-5", speeds: ["slow"] };
 var HAIKU = { label: "haiku-5.5", id: "claude-haiku-5-5", speeds: ["slow"] };
 var OPENAI = [
@@ -746,8 +747,16 @@ var OPENAI = [
   { label: "gpt-6-astra", id: "gpt-6-astra", speeds: ["slow", "fast", "ultrafast"] }
 ];
 var MODELS = {
-  "claude-api": [OPUS, SONNET, HAIKU],
-  "openai-api": OPENAI
+  "claude-api": [OPUS, FABLE, SONNET, HAIKU],
+  "openai-api": OPENAI,
+  codex: [
+    { label: "gpt-6.3-astra", id: "gpt-6.3-astra", speeds: ["slow"], title: "ChatGPT · GPT-6.3 Astra" },
+    { label: "gpt-6.2-sol", id: "gpt-6.2-sol", speeds: ["slow"], title: "ChatGPT · GPT-6.2 Sol" }
+  ],
+  antigravity: [
+    { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
+    { label: "agy-opus-5.5", id: OPUS.id, speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Opus 5.5" }
+  ]
 };
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var SPEEDS = ["slow", "fast", "ultrafast"];
@@ -761,7 +770,9 @@ var Pick;
   function on(pick, vendor, model2) {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model2.speeds.includes(s)).pop() ?? "slow";
-    return { ...pick, vendor, model: model2.label, speed };
+    const efforts = model2.efforts ?? EFFORTS;
+    const effort = efforts.includes(pick.effort) ? pick.effort : efforts.at(-1);
+    return { vendor, model: model2.label, speed, effort };
   }
   Pick.on = on;
   function models(vendors, labels) {
@@ -769,7 +780,8 @@ var Pick;
   }
   Pick.models = models;
   function options(pick, move2, { vendors, models: models2 }) {
-    const speeds = Pick.model(pick.vendor, pick.model)?.speeds ?? [];
+    const model2 = Pick.model(pick.vendor, pick.model);
+    const speeds = model2?.speeds ?? [];
     const all = (vs) => Pick.models(vs, models2).map(([v, m]) => [m.label, Pick.on(pick, v, m)]);
     switch (move2) {
       case "next":
@@ -780,7 +792,7 @@ var Pick;
       case "up":
       case "down":
       case "effort": {
-        return EFFORTS.map((effort) => [effort, { ...pick, effort }]);
+        return (model2?.efforts ?? EFFORTS).map((effort) => [effort, { ...pick, effort }]);
       }
       case "speed": {
         return speeds.map((speed) => [speed, { ...pick, speed }]);
@@ -811,7 +823,7 @@ var Pick;
   Pick.ask = ask;
   function read(x, offer) {
     const model2 = offer.vendors.includes(x.vendor) && offer.models.includes(x.model) ? Pick.model(x.vendor, x.model) : undefined;
-    if (model2 === undefined || !EFFORTS.includes(x.effort) || !model2.speeds.includes(x.speed)) {
+    if (model2 === undefined || !(model2.efforts ?? EFFORTS).includes(x.effort) || !model2.speeds.includes(x.speed)) {
       return null;
     }
     return { vendor: x.vendor, model: x.model, effort: x.effort, speed: x.speed };
@@ -1144,10 +1156,10 @@ function view_pick(v) {
     return [];
   }
   const { model, effort, speed } = v.pick;
-  const rate = Price.rate(Pick.ask(v.pick).model);
+  const rate = v.bills ? Price.rate(Pick.ask(v.pick).model) : undefined;
   const price = rate === undefined ? "" : ": $" + rate.input + "/M tokens in, $" + rate.output + "/M out";
   return [
-    { text: model, move: "model", hint: model + price },
+    { text: model, move: "model", hint: (Pick.model(v.pick.vendor, model)?.title ?? model) + price },
     { text: effort, move: "effort", hint: effort + " effort: how long it thinks first; more is smarter, slower and costs more" },
     { text: speed, move: "speed", hint: speed + ": ×" + Price.times(speed) + " the price" }
   ];
@@ -1441,8 +1453,14 @@ function images_html(names) {
   });
   return names.length === 0 ? "" : `<div class="pics">${pics.join("")}</div>`;
 }
-function pick_html(fold, on, knobs) {
-  const parts = knobs.map((k) => `<button title="${esc(k.hint)}"${act_html({ $: "Move", move: k.move })}>${esc(k.text)}</button>`);
+function pick_html(fold, on, knobs, offer) {
+  const parts = knobs.map((k) => {
+    if (k.move === "model") {
+      const choices = Pick.models(offer.vendors, offer.models).map(([, m]) => `<option value="${esc(m.label)}"${m.label === k.text ? " selected" : ""}>${esc(m.title ?? m.label)}</option>`);
+      return `<select aria-label="Provider and model">${choices.join("")}</select>`;
+    }
+    return `<button title="${esc(k.hint)}"${act_html({ $: "Move", move: k.move })}>${esc(k.text)}</button>`;
+  });
   const all = fold === null ? [] : [`<button class="all"${act_html({ $: "Fold", on })}>${esc(fold)}</button>`];
   return [...all, `<span class="rule"></span>`, ...parts.flatMap((part, i) => i === 0 ? [part] : [`<span class="dot">·</span>`, part])];
 }
@@ -1688,6 +1706,10 @@ function guest_say(text) {
   draw(true);
 }
 function chat() {
+  $("#pick").onchange = (ev) => {
+    if (ev.target instanceof HTMLSelectElement)
+      act({ $: "Move", move: "model", to: ev.target.value });
+  };
   const file = $("input[type=file]");
   BOX.oninput = () => {
     if (!P.guest) {
@@ -2266,7 +2288,8 @@ function bars() {
   $(".mic").classList.toggle("rec", P.rec !== null);
   $(".composer").classList.toggle("off", !on);
   $(".composer").classList.toggle("rec", P.rec !== null);
-  markup($("#pick"), pick_html(view_fold(v), v.fold === null, view_pick(v)));
+  const knobs = view_pick(v).filter((k) => k.move !== "speed" || v.pick && Pick.options(v.pick, "speed", v).length > 1);
+  markup($("#pick"), pick_html(view_fold(v), v.fold === null, knobs, v));
   $("#tabs").hidden = tabs.length < 2;
   markup($("#tabs"), tabs_html(tabs));
   import_bar();

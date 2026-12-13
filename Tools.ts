@@ -88,6 +88,8 @@ type Hooks = {
 // the tools: what pays the calls (none: the vendors' keys); where its
 // chat moved (a process's tools URL), once it did
 export type Tools = {
+  // Embedded clients can use the project root directly, without a main/ subfolder.
+  workspace?: boolean;
   mem     : Memory;
   devices : Map<string, Device>;
   agents  : Map<string, Agent>;
@@ -201,10 +203,11 @@ const BOSS: Spec[] = [
   spec("tell", "Send a message to an agent (a subagent or a computer task), by name. One at work reads it between its tool calls, and its report answers it; an idle one goes on from its chat, and its reply reaches you as a message \"[Name] reply\".", { name: STR, message: STR }, ["name", "message"]),
 ];
 const DEVICE = { device: { type: "string", description: "The name of the device to run on, one listed under Devices." } };
-function kit(who: string): Spec[] {
+function kit(who: string, workspace = false): Spec[] {
   return TOOLS.map((t) => {
     const schema = t.schema as { properties: object; required: string[] };
-    const info = t.info + " It runs on the device named, in <work>/" + who + ", <work> being the work dir Devices lists for it.";
+    const info = t.info + (workspace ? " Paths are relative to the listed device's project root." :
+      " It runs on the device named, in <work>/" + who + ", <work> being the work dir Devices lists for it.");
     return spec(t.name, info, { ...DEVICE, ...schema.properties }, ["device", ...schema.required]);
   });
 }
@@ -334,6 +337,7 @@ export namespace Tools {
   }
 
   export function list(tools: Tools, who: string): Spec[] {
+    if (tools.workspace) return [...OWN, ...kit(who, true)];
     if (who === "main") {
       return [...OWN, ...BOSS, ...kit(who), HAND];
     }
