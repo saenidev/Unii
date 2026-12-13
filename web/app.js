@@ -20,19 +20,21 @@ function clip_pages(str) {
   return pages;
 }
 async function* stream_lines(stream) {
-  const reader = stream.pipeThrough(new TextDecoderStream).getReader();
+  const reader = stream.getReader();
+  const decoder = new TextDecoder;
   let rest = "";
   for (let got = await reader.read();!got.done; got = await reader.read()) {
-    const nl = got.value.lastIndexOf(`
+    const value = decoder.decode(got.value, { stream: true });
+    const nl = value.lastIndexOf(`
 `);
     if (nl >= 0) {
-      yield (rest + got.value.slice(0, nl)).split(`
+      yield (rest + value.slice(0, nl)).split(`
 `);
       rest = "";
     }
-    rest += got.value.slice(nl + 1);
+    rest += value.slice(nl + 1);
   }
-  yield [rest];
+  yield [rest + decoder.decode()];
 }
 
 // Import.ts

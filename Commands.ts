@@ -1,0 +1,207 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as os from "node:os";
+import type { Session, LiveChat } from "./Acp.ts";
+import { Chat } from "./Server.ts";
+import { Memory } from "./Memory.ts";
+import { Tools } from "./Tools.ts";
+import { Pick } from "./Pick.ts";
+import * as config from "./Config.ts";
+import * as Import from "./Import.ts";
+import { voice } from "./Voice.ts";
+
+const help = [
+  "Use /unii followed by one of these commands.",
+  "**status · account · web · devices · mcp** — account, active work, browser, devices or T3 connections",
+  "**history [count] · tree · fold · open #id[+n] · close #id[+n] · date #id** — inspect the shared chat",
+  "**model [name] · effort [level] · speed [speed]** — list or change settings",
+  "**goal <task> · halt · stop [agent] · tab [agent]** — direct work and inspect reports",
+  "**image <path> · voice <path>** — attach an image to the next prompt or send transcribed speech",
+  "**import <path> [tools] [since YYYY-MM-DD] [sessions] [-#n] [go] · import pause|resume · export** — preview first, append with go",
+  "**computer on|off** — allow Mac screen requests in this session. Screen actions still use the T3 permission channel.",
+].join("\n\n");
+export const commands = [
+  { name: "unii", description: "UniiChat commands and help", input: { hint: "help, status, history, agents, import, export, computer…" } },
+  { name: "unii-tree", description: "Inspect the account memory tree and open the full HTML view" },
+  { name: "unii-goal", description: "Work toward a goal until it is satisfied", input: { hint: "task" } },
+  { name: "unii-halt", description: "Clear the active UniiChat goal" },
+  { name: "unii-export", description: "Export the full chat, images and summaries to a private file" },
+  { name: "unii-import", description: "Preview or import Claude or ChatGPT history", input: { hint: "path [go]" } },
+  { name: "unii-history", description: "Show the last messages across T3 projects" },
+];
+type Command = { name: string; arg: string };
+export function parseCommand(text: string): Command | null {
+  const m = /^\/unii(?:-|\s+)?([a-z]+)?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if (m && /^\/unii(?:$|[-\s])/i.test(text.trim())) return { name: m[1]?.toLowerCase() || "help", arg: m[2]?.trim() || "" };
+  const bare = /^\/(goal|halt|tree|fold|open|close|image|tab|speed|effort|model|stop|import|export|account)(?:\s+([\s\S]+))?$/i.exec(text.trim());
+  return bare ? { name: bare[1].toLowerCase(), arg: bare[2]?.trim() ?? "" } : null;
+}
+
+const file = (s: Session, name: string) => path.resolve(s.cwd, name.replace(/^(['"])(.*)\1$/, "$2").replace(/^~(?=\/|$)/, os.homedir()));
+const pretty = (text: string) => "\n\n~~~text\n" + text.replaceAll("~~~", "~ ~ ~") + "\n~~~";
+function output(chat: LiveChat, kind: "tree" | "export", user: string) {
+  const root = path.join(config.DIR, "exports", chat.acct.user);
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const name = path.join(root, kind + "-" + crypto.randomUUID() + (kind === "tree" ? ".html" : ".json"));
+  const data = kind === "tree" ? Memory.page(chat.mem) : Memory.dump(chat.mem, { id: chat.acct.user, name: user });
+  const fd = fs.openSync(name, "wx", 0o600);
+  try { for (const chunk of data) fs.writeFileSync(fd, chunk); }
+  finally { fs.closeSync(fd); }
+  return "[" + (kind === "tree" ? "Open the memory tree" : "Open the full export") + "](" + name + ")";
+}
+
+function outline(s: Session, chat: LiveChat) {
+  const mem = chat.mem;
+  const parts = s.folded ? Memory.roots(mem.count) : mem.view.parts;
+  const rows: string[] = [];
+  const draw = (part: { l: number; i: number }) => {
+    if (rows.length >= 100) return;
+    if (part.l && s.expanded.has(Memory.ref(part))) Memory.halves(part).forEach(draw);
+    else rows.push(Memory.line(part, Memory.node(mem, part) ?? "(summary pending)"));
+  };
+  parts.slice(-100).forEach(draw);
+  return pretty(rows.join("\n") || "No messages yet.");
+}
+
+async function history(s: Session, chat: LiveChat, arg: string): Promise<string> {
+  if (!arg) return "Choose a Claude or Codex folder, JSONL log, exported ZIP or conversations.json. Use /unii import <path> for a preview. Add go to import. You can also specify claude or chatgpt.";
+  if (/^(pause|resume)$/.test(arg)) {
+    const out = Chat.go(chat, arg === "resume");
+    return out.error ?? (arg === "pause" ? "Paused." : "Resumed.");
+  }
+  const since = arg.match(/\bsince +(\d{4}-\d\d-\d\d)\b/)?.[1] ?? "";
+  const words: string[] = arg.replace(/\bsince +\d{4}-\d\d-\d\d\b/, "").match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const sources = words.filter(w => !/^(go|tools|sessions|-#\d+)$/.test(w));
+  if (!sources.length) return history(s, chat, "");
+  const dirs = sources.flatMap(w => /^claude$/i.test(w) ? ["~/.claude/projects"] :
+    /^chatgpt$/i.test(w) ? ["~/.codex/sessions", "~/.codex/archived_sessions"] : [w]).map(w => file(s, w));
+  const go = words.includes("go");
+  if (!await s.allow(go ? "Import selected chats into shared memory and summarize them" : "Preview selected local chat histories", { paths: dirs, go }, go ? "other" : "read")) return "Import declined.";
+  const sessions: Import.Session[] = [];
+  for (const source of dirs) {
+    if (!fs.existsSync(source)) throw Error("Missing chat source " + source);
+    const files = fs.statSync(source).isDirectory() ? fs.readdirSync(source, { recursive: true, withFileTypes: true })
+      .filter(e => e.isFile() && e.name.endsWith(".jsonl") && !e.parentPath.includes("/subagents"))
+      .map(e => path.join(e.parentPath, e.name)) : [source];
+    for (const name of files) {
+      s.abort.signal.throwIfAborted();
+      if (/\.(zip|json)$/i.test(name)) sessions.push(...await Import.import_export(Bun.file(name)));
+      else if (/\.jsonl$/i.test(name)) {
+        const session = await Import.import_session(Bun.file(name), "log");
+        if (session) sessions.push(session);
+      } else throw Error("Expected .jsonl, .zip, .json or a folder.");
+    }
+  }
+  const want: Import.Want = { since, tools: words.includes("tools"), off: [] };
+  const done = Chat.done(chat);
+  const shown = Import.import_plan(sessions, want, done, chat.mem.count).sessions;
+  want.off = shown.filter((_, i) => words.includes("-#" + (i + 1))).map(Import.import_id);
+  const plan = Import.import_plan(sessions, want, done, chat.mem.count);
+  const total = Import.import_count(plan.msgs, "new ");
+  if (!plan.msgs) return "No new messages to import.";
+  if (!go) {
+    const list = words.includes("sessions") ? pretty(shown.map((x, i) => "#" + (i + 1) + " " + Import.import_line(x)).join("\n")) : "";
+    return total + ". Nothing imported. Add go to append and summarize using " + config.COMPACTOR.model + "." + list;
+  }
+  const temp = path.join(chat.mem.dir, crypto.randomUUID() + ".import");
+  const fh = await fs.promises.open(temp, "wx+", 0o600);
+  try {
+    fs.unlinkSync(temp);
+    for await (const chunk of Import.import_body(plan.picked)) {
+      s.abort.signal.throwIfAborted();
+      await fh.writeFile(chunk);
+    }
+    const size = (await fh.stat()).size;
+    const out = await Chat.writing(chat, () => Chat.ingest(chat, crypto.randomUUID(), { fh, size }));
+    if (out.error) throw Error(out.error);
+    return "Imported " + total + (out.going ? ". Summaries are running in the background." : ".");
+  } finally { await fh.close(); }
+}
+
+export async function command(s: Session, chat: LiveChat, { name, arg }: Command): Promise<string | undefined> {
+  const say = (text: string) => { s.text(text); return undefined; };
+  const mem = chat.mem;
+  switch (name) {
+    case "help": return say(help);
+    case "status":
+    case "account": return say("**UniiChat** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +
+      "\n\nGoal: " + (mem.goal ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") +
+      "\n\nImport: " + (chat.batch ? (mem.hold[1] || "summarizing") : "idle") + " · [Account](" + config.SITE + "/account)");
+    case "web": return say("[Open this account in UniiChat](" + config.SITE + "). Use the local sign-in script if prompted.");
+    case "devices": return say(Tools.devices(chat.tools).text);
+    case "mcp": {
+      if (!arg) return say("Connected to T3. Servers offered to this turn: " + (s.host.servers.map(x => x.name).join(", ") || "none"));
+      const [server, tool] = arg.split(/\s+/);
+      const result = await s.host.call("mcp_list", { server, tool }, s.abort.signal);
+      return say(pretty(result.text));
+    }
+    case "tree": return say(output(chat, "tree", s.api.account) + outline(s, chat));
+    case "export": return say(output(chat, "export", s.api.account));
+    case "history": {
+      const n = Math.min(100, Math.max(1, Number.parseInt(arg, 10) || 12));
+      const rows = [];
+      for (let i = Math.max(0, mem.count - n); i < mem.count; i++) rows.push(Memory.zoom(mem, i, 1, 0));
+      return say(pretty(rows.join("\n") || "No messages yet."));
+    }
+    case "fold": s.folded = !s.folded; s.expanded.clear(); return say(outline(s, chat));
+    case "zoom":
+    case "open":
+    case "close": {
+      const block = /^#?(\d+)(?:\+(\d+))?(?:\s+(\d+))?$/.exec(arg);
+      if (!block) return say("Use /unii open #id or /unii open #id+n.");
+      const id = Number(block[1]), n = Number(block[2] ?? 1), key = id + "+" + n;
+      if (name === "close") { s.expanded.delete(key); return say(outline(s, chat)); }
+      s.expanded.add(key);
+      return say(pretty(Memory.zoom(mem, id, n, Number(block[3] ?? 0))));
+    }
+    case "date": return say(Memory.date(mem, Number(arg.replace(/^#/, ""))));
+    case "goal":
+      if (!arg) return say("Goal: " + (mem.goal ?? "none"));
+      mem.goal = arg;
+      Memory.save(mem);
+      return arg;
+    case "halt": mem.goal = null; Memory.save(mem); return say("Goal cleared.");
+    case "stop":
+      if (arg) Tools.stop(chat.tools, arg);
+      else Chat.stop(chat, "Stopped by user.");
+      return say("Stop requested.");
+    case "agents":
+    case "tab": if (!arg && !fs.existsSync(path.join(mem.dir, "docs/agent"))) return say("Agents: none"); return say(arg ? pretty(Memory.agent_show(mem, arg)) : "Agents: " +
+      (fs.readdirSync(path.join(mem.dir, "docs/agent"), { withFileTypes: true, recursive: false, encoding: "utf8" })
+        .map(f => f.name.replace(/\.jsonl$/, "")).join(", ") || "none"));
+    case "model":
+    case "speed":
+    case "effort": {
+      const list = Pick.options(s.pick, name, config.OFFER);
+      if (!arg) return say(list.map(([key]) => key + (s.pick[name] === key ? " (current)" : "")).join(", "));
+      const next = Pick.move(s.pick, name, config.OFFER, arg);
+      if (!next) return say("Available: " + list.map(([key]) => key).join(", "));
+      s.pick = chat.pick = mem.pick = next;
+      Memory.save(mem);
+      Chat.change(chat);
+      s.configChanged();
+      return say("Selected " + Pick.label(next));
+    }
+    case "computer":
+      if (arg === "status" && process.platform === "darwin") return say((await s.api.desktop({ action: "permissions" }, s.abort.signal)).text);
+      if (arg === "on" && process.platform === "darwin") {
+        s.computer = await s.allow("Allow screen actions in this T3 session", { device: "t3" });
+      } else if (arg === "off") s.computer = false;
+      return say(s.computer ? "Mac control enabled for this session. macOS Accessibility and Screen Recording permissions are required." :
+        "Mac control is off. Use /unii computer on to enable it for this session.");
+    case "voice":
+    case "image": {
+      if (!arg) return say("Supply a file path.");
+      const location = file(s, arg);
+      if (!await s.allow("Read " + name + " attachment", { path: location }, "read")) return say("Attachment declined.");
+      const data = await fs.promises.readFile(location);
+      if (name === "voice") return voice(data, Bun.file(location).type, s.abort.signal);
+      const key = await Memory.image_add(mem, data);
+      if (!key) throw Error("Unsupported image.");
+      s.nextImages.push(key);
+      return say("Image attached to the next message.");
+    }
+    case "import": return say(await history(s, chat, arg));
+    default: return say(help);
+  }
+}

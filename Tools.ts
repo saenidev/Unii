@@ -33,6 +33,7 @@ import { Memory } from "./Memory.ts";
 import PROMPT from "./prompt.txt" with { type: "text" };
 import { EFFORTS, Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
+import type { HostTools } from "./Mcp.ts";
 
 export type { Live };
 
@@ -90,6 +91,7 @@ type Hooks = {
 export type Tools = {
   // Embedded clients can use the project root directly, without a main/ subfolder.
   workspace?: boolean;
+  host?: HostTools;
   mem     : Memory;
   devices : Map<string, Device>;
   agents  : Map<string, Agent>;
@@ -337,17 +339,20 @@ export namespace Tools {
   }
 
   export function list(tools: Tools, who: string): Spec[] {
-    if (tools.workspace) return [...OWN, ...kit(who, true)];
     if (who === "main") {
-      return [...OWN, ...BOSS, ...kit(who), HAND];
+      const hands = !tools.workspace || Tools.opened(tools).some(([, device]) => Tools.hands(device));
+      return [...OWN, ...BOSS, ...kit(who, tools.workspace), ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
     }
-    return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who)];
+    return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who, tools.workspace)];
   }
 
   // id: a job's, if it starts one
   export async function call(tools: Tools, who: string, name: string, args: any, signal: AbortSignal, id: string): Promise<Out> {
     const mem = tools.mem;
     switch (name) {
+      case "mcp_list":
+      case "mcp_call":
+        return who === "main" && tools.host ? tools.host.call(name, args, signal) : { text: "No T3 client connected.", fail: true };
       case "zoom": {
         const id = String(args.id);
         const n = Number(args.n ?? 1);

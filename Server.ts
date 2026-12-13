@@ -121,6 +121,8 @@ type Chat = {
   wallet: Wallet;
   // An embedded client (ACP) owns this chat until it closes the session.
   observe?: (event: Out) => void;
+  // Runtime instructions belong to the current T3 view, never the memory tree.
+  clientContext?: string;
 };
 
 // a chat as it moves to another process (Chat.move): its user (an id:
@@ -472,7 +474,7 @@ export namespace Chat {
     if (typeof pay === "string") {
       return { error: pay };
     }
-    const got = await OpenAI.transcribe(new Blob([await Chat.read(body, 0, body.size)], { type })).catch((err: Error) => err);
+    const got = await OpenAI.transcribe(new Blob([new Uint8Array(await Chat.read(body, 0, body.size))], { type })).catch((err: Error) => err);
     if (got instanceof Error) {
       pay?.end(null);
       return { error: got.message };
@@ -553,7 +555,9 @@ export namespace Chat {
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const bill = mem.pay?.("chat", String(msgs[0].id));
-    const blocks = [...view, Tools.devices(chat.tools), Tools.at_work(chat.tools), { text: HEAD + text, mark: true }];
+    const blocks = [...view, Tools.devices(chat.tools), Tools.at_work(chat.tools),
+      ...(chat.clientContext ? [{ text: chat.clientContext + "\n\n", mark: false }] : []),
+      { text: HEAD + text, mark: true }];
     const ask = { ...Chat.share(chat), searches: SEARCHES, server, blocks, imgs, bill };
     chat.model = chat.pick.model;
     chat.asked = true;
@@ -1485,17 +1489,25 @@ export namespace Main {
 
   // a long answer, sent as made, a PIECE at a time, the event loop
   // running between
-  export async function* stream(lines: Iterable<string>): AsyncGenerator<string> {
-    let piece = "";
-    for (const line of lines) {
-      piece += line;
-      if (piece.length >= PIECE) {
-        yield piece;
-        piece = "";
-        await new Promise((ok) => setImmediate(ok));
-      }
-    }
-    yield piece;
+  export function stream(lines: Iterable<string>): ReadableStream<Uint8Array> {
+    const iter = lines[Symbol.iterator]();
+    const encoder = new TextEncoder();
+    return new ReadableStream({
+      pull(controller) {
+        let piece = "";
+        while (piece.length < PIECE) {
+          const next = iter.next();
+          if (next.done) {
+            if (piece) controller.enqueue(encoder.encode(piece));
+            controller.close();
+            return;
+          }
+          piece += next.value;
+        }
+        controller.enqueue(encoder.encode(piece));
+      },
+      cancel() { iter.return?.(); },
+    });
   }
 
   // a page or post of the user's chat (/api/act: an act with a body, its

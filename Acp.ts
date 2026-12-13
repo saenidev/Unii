@@ -1,30 +1,50 @@
-// UniiChat as an ACP v1 provider. The web server is not involved. T3's
-// disposable model probes never create a chat or call a model.
-import { Database } from "bun:sqlite";
+// T3 ACP v1. The local host and all clients use one chat per account.
+// T3 sessions are views. Only the turn at the front of the account queue
+// has a live T3 workspace, permission channel and MCP credentials.
+import { Billing } from "./Billing.ts";
+import { HostTools, type HostServer } from "./Mcp.ts";
+import { commands, command, parseCommand } from "./Commands.ts";
+import { voice } from "./Voice.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AskAI } from "./AskAI.ts";
+
 import { Chat } from "./Server.ts";
 import { Cloud } from "./Cloud.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
 import { Machine, type Job } from "./Machine.ts";
+import type { Out } from "./Agent.ts";
 import { Memory } from "./Memory.ts";
 import { EFFORTS, Pick } from "./Pick.ts";
 import { Tools } from "./Tools.ts";
 import type { Server } from "./View.ts";
 
 type Send = (msg: object) => void;
-type LiveChat = NonNullable<ReturnType<typeof Chat.open>>;
+export type LiveChat = NonNullable<ReturnType<typeof Chat.open>>;
 const choices = (values: string[]) => values.map(value => ({ value, name: value }));
 const catalog = Pick.models(config.OFFER.vendors, config.OFFER.models);
-const sessionDir = (id: string) => path.join(config.DIR, "users", id);
+const queues = new Map<string, Promise<void>>();
+const current = new Map<string, Session>();
+
+async function serialized<T>(account: string, work: () => Promise<T>) {
+  const before = queues.get(account) ?? Promise.resolve();
+  const next = Promise.withResolvers<void>();
+  queues.set(account, next.promise);
+  await before;
+  try { return await work(); }
+  finally {
+    next.resolve();
+    if (queues.get(account) === next.promise) queues.delete(account);
+  }
+}
 
 export function options(pick: Pick) {
   const model = Pick.model(pick.vendor, pick.model)!;
   return [
     { id: "model", category: "model", type: "select", name: "Model", currentValue: pick.model,
       options: catalog.map(([, m]) => ({ value: m.label, name: m.title ?? m.label })) },
+    ...(model.speeds.length > 1 ? [{ id: "speed", category: "model_config", type: "select", name: "Speed",
+      currentValue: pick.speed, options: choices(model.speeds) }] : []),
     { id: "thought_level", category: "thought_level", type: "select", name: "Effort", currentValue: pick.effort,
       options: choices(model.efforts ?? EFFORTS) },
   ];
@@ -45,16 +65,25 @@ function setup(session: Session) {
 
 function toolCall(id: string, job: Job) {
   const { name, input } = job;
-  const kind = name === "shell" ? "execute" : name === "read" ? "read" : "edit";
+  const kind = name === "shell" ? "execute" : name === "read" ? "read" : name === "computer" ? "other" : "edit";
   const files = name === "edit" ? (input.edits ?? []).map((e: any) => e.path) : [input.path];
   const locations = files.filter((p: unknown) => typeof p === "string").map((path: string) => ({ path }));
-  const title = name === "shell" ? String(input.command) : [name, ...locations.map((l: any) => l.path)].join(" ");
+  const title = name === "computer" ? "Mac screen · " + String(input.action) : name === "shell" ? String(input.command) : [name, ...locations.map((l: any) => l.path)].join(" ");
   return { toolCallId: id, kind, title, rawInput: input, locations };
 }
 
-class Session {
+export class Session {
   chat?: LiveChat;
-  lock?: Database;
+  abort = new AbortController();
+  running?: Promise<{ stopReason: string }>;
+  host: HostTools;
+  computer = false;
+  folded = false;
+  expanded = new Set<string>();
+  nextImages: string[] = [];
+  instructions = "";
+  runtime = "";
+  agentTools = new Map<string, string>();
   pick = config.PICK;
   active = false;
   cancelled = false;
@@ -63,10 +92,25 @@ class Session {
   memoryTool?: string;
   failure = "";
   jobs = new Map<string, AbortController>();
-  constructor(readonly id: string, readonly cwd: string, readonly api: Provider) {}
+  constructor(readonly id: string, readonly cwd: string, readonly api: Provider, servers: HostServer[]) {
+    this.host = new HostTools(servers, cwd, (title, input, signal, discovery) => this.allow(title, input, discovery ? "read" : "other", signal));
+  }
+
+  async allow(title: string, rawInput: object, kind = "other", signal = this.abort.signal) {
+    const toolCallId = crypto.randomUUID();
+    const tool = { toolCallId, title, rawInput, kind };
+    this.update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
+    const permitted = await this.api.permission(this.id, tool, AbortSignal.any([this.abort.signal, signal]));
+    this.update({ sessionUpdate: "tool_call_update", toolCallId, status: permitted ? "completed" : "failed" });
+    return permitted;
+  }
 
   update(update: object) {
     this.api.send({ method: "session/update", params: { sessionId: this.id, update } });
+  }
+
+  configChanged() {
+    this.update({ sessionUpdate: "config_option_update", configOptions: options(this.pick) });
   }
 
   // Separate successive assistant messages even when the CLI emits no newline.
@@ -79,7 +123,25 @@ class Session {
   // A completion repeats the text already streamed by Claude and Antigravity.
   // Codex also sends complete messages without preceding deltas.
   observe = (msg: Server) => {
-    if (!this.active || this.cancelled || (msg.$ !== "entry" && msg.$ !== "delta") || msg.agent) return;
+    if (!this.active || this.cancelled) return;
+    if (msg.$ === "state") {
+      for (const agent of msg.agents) {
+        if (this.agentTools.has(agent)) continue;
+        const id = crypto.randomUUID();
+        this.agentTools.set(agent, id);
+        this.update({ sessionUpdate: "tool_call", toolCallId: id, kind: "think", title: "UniiChat agent · " + agent, status: "in_progress" });
+      }
+      for (const [agent, id] of this.agentTools) {
+        if (msg.agents.includes(agent)) continue;
+        this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "completed" });
+        this.agentTools.delete(agent);
+      }
+      return;
+    }
+    if (msg.$ === "note") { this.text(msg.text); return; }
+    if ((msg.$ !== "entry" && msg.$ !== "delta") || msg.agent) return;
+    if (msg.$ === "entry" && msg.kind === "work") { this.text(msg.text); return; }
+    if (msg.$ === "entry" && msg.kind === "note" && !msg.text.startsWith("No reply:")) this.text(msg.text);
     if (msg.kind === "note" && msg.text.startsWith("No reply:")) this.failure = msg.text;
     if (msg.$ === "entry" && msg.kind === "tool" && /^(zoom|date) /.test(msg.text)) {
       this.memoryTool = crypto.randomUUID();
@@ -98,28 +160,34 @@ class Session {
 
   open() {
     if (this.chat) return this.chat;
-    const dir = sessionDir(this.id);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    // Do not let two clients append to the same indexes. The OS releases
-    // the lock on a crash, including when T3 replaces a provider process.
-    const lock = new Database(path.join(dir, "owner.sqlite"), { create: true });
-    try {
-      lock.exec("begin exclusive");
-      Chat.cloud ??= Cloud.open(() => {}, () => {}, async () => null);
-      const chat = Chat.open({ id: this.id, name: "T3 Code" }, null, null, this.observe);
-      if (!chat) throw Error("Could not open the UniiChat session.");
-      this.chat = chat;
-      this.lock = lock;
-      chat.tools.workspace = true;
-      Tools.attach(chat.tools, this.id, "t3", this.id, {
-        work: this.cwd, computer: false, live: () => this.active,
-        send: (msg) => this.device(msg as Server),
-      });
-      return chat;
-    } catch (err) {
-      lock.close();
-      throw err;
-    }
+    fs.mkdirSync(config.DIR, { recursive: true, mode: 0o700 });
+    Chat.cloud ??= Cloud.open(() => {}, () => {}, async () => null);
+    const user = Billing.here(Chat.cloud, this.api.account);
+    const chat = Chat.open(user, null, null, this.observe);
+    if (!chat) throw Error("UniiChat is restarting. Retry the turn.");
+    if (chat.observe && chat.observe !== this.observe) throw Error("This account already has an active T3 turn.");
+    if (chat.busy || Tools.working(chat.tools).length) throw Error("UniiChat is working in another view. Use /unii status or /unii stop.");
+    chat.observe = this.observe;
+    this.chat = chat;
+    chat.tools.workspace = true;
+    chat.tools.host = this.host;
+    Tools.attach(chat.tools, this.id, "t3", "t3-acp", {
+      work: this.cwd, computer: this.computer, live: () => this.active,
+      send: (msg) => this.device(msg as Server),
+    });
+    return chat;
+  }
+
+  detach() {
+    if (!this.chat) return;
+    const chat = this.chat;
+    Tools.detach(chat.tools, this.id, "t3");
+    chat.observe = undefined;
+    chat.clientContext = undefined;
+    chat.tools.workspace = false;
+    chat.tools.host = undefined;
+    this.chat = undefined;
+    Chat.free(chat);
   }
 
   device(msg: Server) {
@@ -136,7 +204,7 @@ class Session {
 
   async runJob(id: string, job: Job, signal: AbortSignal) {
     const chat = this.chat!;
-    if (!this.active || this.cancelled || !["read", "write", "edit", "shell"].includes(job.name)) {
+    if (!this.active || this.cancelled || !(["read", "write", "edit", "shell"].includes(job.name) || (job.name === "computer" && this.computer))) {
       Tools.done(chat.tools, "t3", id, { text: "No active T3 workspace for this operation.", fail: true });
       return;
     }
@@ -145,9 +213,9 @@ class Session {
     const allowed = await this.api.permission(this.id, tool, signal);
     if (signal.aborted) return;
     if (allowed) this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" });
-    const out = allowed
-      ? await Machine.run({ ...job, cwd: "." }, this.cwd, signal)
-      : { text: "Operation declined by T3 Code.", fail: true };
+    const out = !allowed ? { text: "Operation declined by T3 Code.", fail: true } :
+      job.name === "computer" ? await this.api.desktop(job.input, signal) :
+      await Machine.run({ ...job, cwd: "." }, this.cwd, signal);
     if (signal.aborted) return;
     this.update({ sessionUpdate: "tool_call_update", toolCallId: id, status: out.fail ? "failed" : "completed",
       content: [{ type: "content", content: { type: "text", text: out.text } }] });
@@ -155,21 +223,60 @@ class Session {
   }
 
   async prompt(parts: any[]) {
+    const parsed = parts[0]?.type === "text" ? parseCommand(parts[0].text) : null;
+    const owner = current.get(this.api.account);
+    if (owner && parsed && ["stop", "halt", "status", "tab"].includes(parsed.name) && owner.chat) {
+      await command(this, owner.chat, parsed);
+      return { stopReason: "end_turn" };
+    }
+    if (this.running) throw Error("A prompt is already running in this session.");
+    this.abort = new AbortController();
+    this.cancelled = false;
+    this.running = serialized(this.api.account, async () => {
+      if (this.cancelled) return { stopReason: "cancelled" };
+      current.set(this.api.account, this);
+      try { return await this.turn(parts, parsed); }
+      finally {
+        current.delete(this.api.account);
+        this.detach();
+        await Disk.synced();
+      }
+    });
+    try { return await this.running; }
+    finally { this.running = undefined; }
+  }
+
+  async turn(parts: any[], parsed: ReturnType<typeof parseCommand>) {
     if (this.active) throw Error("This session is already running.");
     const chat = this.open();
     this.active = true;
-    this.cancelled = false;
     this.failure = "";
     this.streamed = this.wrote = false;
     this.memoryTool = undefined;
     try {
       const text: string[] = [];
-      const images: string[] = [];
-      for (const p of parts) {
-        if (p.type === "text") text.push(p.text);
+      if (parsed) {
+        const message = await command(this, chat, parsed);
+        if (message === undefined) return { stopReason: this.cancelled ? "cancelled" : "end_turn" };
+        text.push(message);
+      }
+      const images = this.nextImages.splice(0);
+      for (const p of (parsed ? parts.slice(1) : parts)) {
+        if (p.type === "text") {
+          // ACP prepends T3 instructions on the first turn and after a
+          // mode change, and appends the runtime as its own content block.
+          const wrapped = /^<t3_code_instructions>([\s\S]*?)<\/t3_code_instructions>\s*<user_request>\s*([\s\S]*)\s*<\/user_request>\s*$/.exec(p.text);
+          if (wrapped) {
+            this.instructions = wrapped[1].trim();
+            text.push(wrapped[2].trim());
+          } else if (p !== parts[0] && p.text.startsWith("<runtime_info>")) this.runtime = p.text;
+          else text.push(p.text);
+        }
         else if (p.type === "resource" && typeof p.resource?.text === "string") text.push(p.resource.text);
         else if (p.type === "resource_link") text.push(p.uri);
-        else if (p.type === "image") {
+        else if (p.type === "audio") {
+          text.push(await voice(Buffer.from(p.data, "base64"), p.mimeType, this.abort.signal));
+        } else if (p.type === "image") {
           const name = await Memory.image_add(chat.mem, Buffer.from(p.data, "base64"));
           if (!name) throw Error("UniiChat could not decode the attached image.");
           images.push(name);
@@ -177,10 +284,18 @@ class Session {
       }
       if (!text.length && !images.length) throw Error("An empty prompt cannot start a turn.");
       if (this.cancelled) return { stopReason: "cancelled" };
+      chat.clientContext = [this.instructions, this.runtime,
+        "T3 Code workspace for this turn: " + this.cwd + ". Use the device t3 for project operations. Other projects in memory are historical context.",
+        ...(this.host.servers.length ? ["Use mcp_list to discover and mcp_call to run T3 tools. Server names: " + this.host.servers.map(x => x.name).join(", ")] : []),
+      ].filter(Boolean).join("\n\n");
       chat.mem.pick = chat.pick = this.pick;
       Memory.save(chat.mem);
       chat.wait.push(Chat.push(chat, null, "user", text.join("\n\n"), images));
       await Chat.turn(chat);
+      // A detached Unii agent reports back by opening a follow-up turn.
+      // Keep the permission channel and the ACP response open until all
+      // reports and the resulting turns have finished.
+      while (chat.busy || Tools.working(chat.tools).length) await Bun.sleep(35);
       await Disk.synced();
       if (this.cancelled) return { stopReason: "cancelled" };
       if (this.failure) throw Error(this.failure);
@@ -191,8 +306,9 @@ class Session {
   }
 
   cancel() {
-    if (!this.active) return;
+    if (!this.active && !this.running) return;
     this.cancelled = true;
+    this.abort.abort();
     for (const [id, ctrl] of this.jobs) {
       ctrl.abort();
       if (this.chat) Tools.done(this.chat.tools, "t3", id, { text: "Cancelled.", fail: true });
@@ -202,22 +318,51 @@ class Session {
 
   async close() {
     this.cancel();
-    if (this.chat) {
-      Tools.detach(this.chat.tools, this.id, "t3");
-      await Chat.end(this.chat);
-      await Disk.synced();
-      this.chat = undefined;
-      this.lock?.close();
-    }
+    await this.running?.catch(() => {});
+    this.detach();
+    await this.host.close();
   }
 }
 
 export class Provider {
   sessions = new Map<string, Session>();
+  screens = new Map<string, (out: Out) => void>();
   pending = new Map<string, (allow: boolean) => void>();
-  constructor(readonly send: Send) {}
+  constructor(readonly send: Send, readonly account = "local@unii.invalid") {}
+
+  async close() {
+    for (const done of this.screens.values()) done({ text: "Client disconnected.", fail: true });
+    for (const done of this.pending.values()) done(false);
+    await Promise.allSettled([...this.sessions.values()].map(s => s.close()));
+    this.sessions.clear();
+  }
+
+  // The ACP launcher runs in the user's GUI context. This private message
+  // never enters T3's ACP stream. Only approved jobs and permission checks
+  // reach it, and a cancelled job cannot receive a later result.
+  desktop(input: object, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const id = crypto.randomUUID();
+    return new Promise<Out>(resolve => {
+      const cancel = () => {
+        this.send({ local: "cancel", id });
+        done({ text: "Screen request cancelled.", fail: true });
+      };
+      const timer = setTimeout(cancel, 180000);
+      const done = (out: Out) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        this.screens.delete(id);
+        resolve(out);
+      };
+      this.screens.set(id, done);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.send({ local: "desktop", id, input });
+    });
+  }
 
   permission(sessionId: string, toolCall: object, signal: AbortSignal) {
+    if (signal.aborted) return Promise.resolve(false);
     const id = crypto.randomUUID();
     return new Promise<boolean>(resolve => {
       const done = (allowed: boolean) => { this.pending.delete(id); resolve(allowed); };
@@ -232,23 +377,26 @@ export class Provider {
 
   async handle(method: string, p: any) {
     if (method === "initialize") return {
-      protocolVersion: 1, agentInfo: { name: "UniiChat", version: "0.1.0" }, authMethods: [],
-      agentCapabilities: { promptCapabilities: { image: true, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {} } },
+      protocolVersion: 1, agentInfo: { name: "UniiChat", version: "1.0.0" }, authMethods: [],
+      agentCapabilities: { mcpCapabilities: { http: true }, promptCapabilities: { image: true, audio: true, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {} } },
     };
     if (method === "session/new" || method === "session/resume") {
       const id = method === "session/new" ? crypto.randomUUID() : p.sessionId;
       if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error("Invalid session ID.");
       if (!path.isAbsolute(p.cwd)) throw Error("ACP requires an absolute project directory.");
-      const session = new Session(id, p.cwd, this);
-      if (method === "session/resume") {
-        const saved = Memory.saved(sessionDir(id));
-        if (!saved) throw Error("UniiChat session is missing.");
-        session.pick = Pick.load(saved.pick, config.OFFER, config.PICK);
+      const session = new Session(id, p.cwd, this, p.mcpServers ?? []);
+      // Sessions are transport handles only. Even a pre-upgrade session
+      // resumes the account, never a path supplied by the client.
+      if (Chat.cloud) {
+        const user = Chat.cloud.db.query("select id from users where email = ?").get(this.account) as { id: number } | null;
+        if (user) {
+          const saved = Memory.saved(path.join(config.DIR, "users", String(user.id)));
+          session.pick = Pick.load(saved?.pick ?? null, config.OFFER, config.PICK);
+        }
       }
       if (this.sessions.has(id)) throw Error("Session already open.");
       this.sessions.set(id, session);
-      // Even an empty command list lets T3 finish model discovery immediately.
-      setImmediate(() => session.update({ sessionUpdate: "available_commands_update", availableCommands: [] }));
+      setImmediate(() => session.update({ sessionUpdate: "available_commands_update", availableCommands: commands }));
       return setup(session);
     }
     const s = this.sessions.get(p.sessionId);
@@ -258,7 +406,7 @@ export class Provider {
       case "session/set_config_option": {
         const key = method === "session/set_model" ? "model" : p.configId;
         const value = p.modelId ?? p.value;
-        const move = key === "model" ? "model" : key === "thought_level" ? "effort" : null;
+        const move = key === "model" ? "model" : key === "thought_level" ? "effort" : key === "speed" ? "speed" : null;
         if (!move || !Pick.options(s.pick, move, config.OFFER).some(([name]) => name === value)) throw Error("Unsupported " + key + ": " + value);
         s.pick = Pick.move(s.pick, move, config.OFFER, value)!;
         return { configOptions: options(s.pick) };
@@ -271,6 +419,10 @@ export class Provider {
   }
 
   async receive(msg: any) {
+    if (msg.local === "result") {
+      this.screens.get(msg.id)?.(msg.out);
+      return;
+    }
     if (!msg.method) {
       const outcome = msg.result?.outcome;
       this.pending.get(msg.id)?.(outcome?.outcome === "selected" && outcome.optionId === "allow");
@@ -283,21 +435,4 @@ export class Provider {
       if (msg.id != null) this.send({ id: msg.id, error: { code: Number.isInteger(err.code) ? err.code : -32603, message: err.message } });
     }
   }
-}
-
-export async function start() {
-  const send = (msg: object) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-  const api = new Provider(send);
-  const quit = async () => {
-    await Promise.all([...api.sessions.values()].map(s => s.close()));
-    process.exit(0);
-  };
-  process.once("SIGTERM", quit);
-  process.once("SIGINT", quit);
-  for await (const line of AskAI.lines(Bun.stdin.stream())) {
-    // A turn can be waiting on a permission response or cancellation.
-    try { void api.receive(JSON.parse(line)); }
-    catch { send({ id: null, error: { code: -32700, message: "Invalid JSON" } }); }
-  }
-  await quit();
 }

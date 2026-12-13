@@ -39,7 +39,7 @@ test("discovery and effort changes do not create a chat", async () => {
   await expect(api.handle("session/resume", { sessionId: "../other", cwd })).rejects.toThrow("Invalid session ID");
 });
 
-test("streamed text appears once, model and memory survive resume and stay private to a session", async () => {
+test("text appears once, memory follows the account across clients and stays separate from other accounts", async () => {
   AskAI.ask = (_ask, on) => {
     const [call, feed] = AskAI.tie(on, undefined, () => {}, () => {});
     queueMicrotask(() => {
@@ -60,7 +60,14 @@ test("streamed text appears once, model and memory survive resume and stay priva
   const restored = api.sessions.get(sessionId)!;
   expect(restored.pick.model).toBe("fable-5.2");
   expect(Memory.zoom(restored.open().mem, 0, 1, 0)).toContain("fruit");
-  expect((await create()).open().mem.count).toBe(0);
+  restored.detach();
+  const another = await create();
+  expect(Memory.zoom(another.open().mem, 0, 1, 0)).toContain("fruit");
+  another.detach();
+  const other = new Provider(() => {}, "other@example.invalid");
+  const second = await other.handle("session/new", { cwd }) as { sessionId: string };
+  expect(other.sessions.get(second.sessionId)!.open().mem.count).toBe(0);
+  await other.close();
 });
 
 test("only a matching approval releases a workspace job, and cancellation unblocks it", async () => {

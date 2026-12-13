@@ -198,6 +198,11 @@ export namespace OpenAI {
 
   // a recording's words and seconds
   export async function transcribe(audio: Blob): Promise<{ text: string; seconds: number }> {
+    if (process.env.UNII_LOCAL_VOICE === "1") {
+      const { voice } = await import("./Voice.ts");
+      const text = await voice(Buffer.from(await audio.arrayBuffer()), audio.type, new AbortController().signal);
+      return { text, seconds: 0 };
+    }
     if (!config.KEYS.openai) {
       throw new Error("Voice needs an OpenAI key");
     }

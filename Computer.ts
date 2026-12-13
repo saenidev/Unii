@@ -25,7 +25,7 @@ type Done = { w: number; h: number; scale: number; text: string };
 // Constants
 // =========
 
-const HOME  = os.homedir() + "/.unii";
+const HOME  = process.env.UNII_COMPUTER_HOME ?? os.homedir() + "/.unii";
 
 // how long the screen gets to show the last action before a screenshot,
 // in ms (Anthropic's reference computer use tool waits too)

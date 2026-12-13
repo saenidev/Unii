@@ -1,8 +1,21 @@
 {
   "name": "uniichat",
+  "version": "1.0.0",
   "private": true,
   "scripts": {
     "test": "bun test --isolate",
+    "build": "bun run web && mkdir -p dist && cd dist && bun build --compile ../T3.ts --outfile uniichat-t3 && bun build --compile ../Term.ts --outfile unii",
+    "install:t3": "bun run build && bun --no-env-file Install.ts",
+    "check": "bun run typecheck && bun run test && bun run build",
+    "acp": "bun --no-env-file T3.ts --acp",
+    "typecheck": "tsc --noEmit",
     "web": "bun build web/src/main.ts --outfile web/app.js --target browser"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "5.9.3"
   }
 }

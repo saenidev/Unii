@@ -1,6 +1,15 @@
 UniiChat
 ========
 
+This private fork adds a [T3 Code provider](T3.md) to
+[VictorTaelin/UniiChat](https://github.com/VictorTaelin/UniiChat).
+One UniiChat account keeps a continuous conversation across T3 threads,
+projects, model switches, the terminal and the browser. Choose **UniiChat**
+in T3's model picker, then send `/unii help`. For local builds use
+`bun install --frozen-lockfile` and `bun run check`.
+
+The upstream overview and standalone server instructions follow.
+
 [▶ Watch the announcement video](https://x.com/VictorTaelin/status/2108200878553588091)
 
 **This repo is vibe-coded.** AI agents wrote nearly all of it, and AI

@@ -75,15 +75,17 @@ export function clip_page(str: string, at: number): string {
 // a byte stream's lines, those of each read whole (one cut short waits
 // for the next read; the stream's last comes last, "" if it ends one)
 export async function* stream_lines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string[]> {
-  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
   let rest = "";
   for (let got = await reader.read(); !got.done; got = await reader.read()) {
-    const nl = got.value.lastIndexOf("\n");
+    const value = decoder.decode(got.value, { stream: true });
+    const nl = value.lastIndexOf("\n");
     if (nl >= 0) {
-      yield (rest + got.value.slice(0, nl)).split("\n");
+      yield (rest + value.slice(0, nl)).split("\n");
       rest = "";
     }
-    rest += got.value.slice(nl + 1);
+    rest += value.slice(nl + 1);
   }
-  yield [rest];
+  yield [rest + decoder.decode()];
 }

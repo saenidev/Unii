@@ -58,7 +58,7 @@ function zip64(name: string, data: Uint8Array): Blob {
   const end64 = bytes([[4, 0x06064b50], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0], [8, 1], [8, 1], [8, size], [8, at]]);
   const locator = bytes([[4, 0x07064b50], [4, 0], [8, at + size], [4, 1]]);
   const end = bytes([[4, 0x06054b50], [2, 0xffff], [2, 0xffff], [2, 0xffff], [2, 0xffff], [4, max], [4, max], [2, 0]]);
-  return new Blob([...head, ...dir, end64, locator, end]);
+  return new Blob([...head, ...dir, end64, locator, end].map(data => new Uint8Array(data)));
 }
 
 // an imported chat's AI, its say and calls, reads as "ai", never Unii

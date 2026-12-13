@@ -13,6 +13,7 @@
 
 import CoreGraphics
 import Foundation
+import ApplicationServices
 
 let BOX = (w: 1280.0, h: 800.0)
 
@@ -150,6 +151,9 @@ func type(_ str: String) {
 var answer = "OK"
 
 switch name {
+case "permissions":
+  answer = "Screen Recording: " + (CGPreflightScreenCaptureAccess() ? "available" : "permission needed")
+    + ", Accessibility: " + (AXIsProcessTrusted() ? "available" : "permission needed")
 case "screenshot", "zoom", "wait":
   break
 case "left_click":

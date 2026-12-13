@@ -1,2 +1,10 @@
 .tmp/
 node_modules
+dist/
+.env
+.env.*
+*.log
+*.sqlite*
+unii-memory.json
+*.db*
+*.bun-build
