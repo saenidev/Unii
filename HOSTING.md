@@ -8,6 +8,18 @@ HTTPS on 8788. T3's Mac client reaches the private account socket over SSH.
 The account name defaults to `local@unii.invalid`. The old Mac data is a
 rollback copy. Never run both hosts against diverging live stores.
 
+### T3 delegation
+
+T3 supplies its own scoped MCP connection to the Mac launcher. The VPS
+requests native tasks through that client. T3 checks the project, model,
+permissions and worktree. When a worker is done the parent receives a
+completion event and verifies it using the native task ID and child
+thread. The provider does not poll workers. The per-parent task handles
+are in `users/<account-id>/t3-workers`, keyed by a hash of the parent
+thread ID. Include this directory and the agent logs in account backups.
+Reconnection restores worker handles. The originating T3 thread is
+required for control operations. No extra T3 plugin or server is needed.
+
 ### Parallel T3 sessions
 
 The host owns one in-memory log and compactor per account. Each active

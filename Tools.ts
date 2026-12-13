@@ -34,6 +34,7 @@ import PROMPT from "./prompt.txt" with { type: "text" };
 import { EFFORTS, Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
 import type { HostTools } from "./Mcp.ts";
+import { nativeSpecs, type T3Workers } from "./T3Workers.ts";
 import type { TurnView } from "./TurnView.ts";
 
 export type { Live };
@@ -94,6 +95,7 @@ export type Tools = {
   workspace?: boolean;
   turn?: TurnView;
   host?: HostTools;
+  native?: T3Workers;
   clientModel?: Ask["clientModel"];
   mem     : Memory;
   devices : Map<string, Device>;
@@ -269,6 +271,7 @@ export namespace Tools {
   // can't drift from the truth
   export function at_work(tools: Tools): Block {
     const names = Tools.working(tools).map((a) => a.name);
+    if (tools.native) names.push(...tools.native.activeNames());
     return { text: "Agents at work now: " + (names.length === 0 ? "none." : names.join(", ") + ".") + "\n\n", mark: false };
   }
 
@@ -344,7 +347,7 @@ export namespace Tools {
   export function list(tools: Tools, who: string): Spec[] {
     if (who === "main") {
       const hands = !tools.workspace || Tools.opened(tools).some(([, device]) => Tools.hands(device));
-      return [...OWN, ...BOSS, ...kit(who, tools.workspace), ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
+      return [...OWN, ...(tools.native ? nativeSpecs : BOSS), ...kit(who, tools.workspace), ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
     }
     return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who, tools.workspace)];
   }
@@ -352,6 +355,15 @@ export namespace Tools {
   // id: a job's, if it starts one
   export async function call(tools: Tools, who: string, name: string, args: any, signal: AbortSignal, id: string): Promise<Out> {
     const mem = tools.mem;
+    if (who === "main" && tools.native) {
+      if (nativeSpecs.some(t => t.name === name)) {
+        if (name !== "tell" || !tools.agents.has(args.name)) return tools.native.tool(name, args, signal, id);
+      }
+      if (name === "mcp_call" && args.server === "t3-code") {
+        const handled = await tools.native.intercept(args.tool, args.arguments ?? {}, signal, id);
+        if (handled) return handled;
+      }
+    }
     switch (name) {
       case "mcp_list":
       case "mcp_call":

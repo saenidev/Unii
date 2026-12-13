@@ -636,7 +636,7 @@ export namespace Chat {
       Chat.all(chat, { $: "note", text: end.note });
     }
     const goal = Chat.goal(chat);
-    if (end.ok && !halt.signal.aborted && chat.wait.length === 0 && goal !== null) {
+    if (end.ok && !halt.signal.aborted && chat.wait.length === 0 && goal !== null && !chat.tools.native?.busy()) {
       return Chat.checked(chat, Chat.check(chat, goal), halt);
     }
     return !halt.signal.aborted;

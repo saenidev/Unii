@@ -16,11 +16,16 @@ const help = [
   "**history [count] · tree · fold · open #id[+n] · close #id[+n] · date #id** — inspect the shared chat",
   "**model [name] · effort [level] · speed [speed]** — list or change settings",
   "**goal <task> · halt · stop [agent] · tab [agent]** — direct work and inspect reports",
+  "**spawn [--model label] [--effort level] [--worktree] <task> · agents · tell <name> <message>** — delegate through T3",
   "**image <path> · voice <path>** — attach an image to the next prompt or send transcribed speech",
   "**import <path> [tools] [since YYYY-MM-DD] [sessions] [-#n] [go] · import pause|resume · export** — preview first, append with go",
   "**computer on|off** — allow Mac screen requests in this session. Screen actions still use the T3 permission channel.",
 ].join("\n\n");
 export const commands = [
+  { name: "unii-spawn", description: "Launch a native T3 worker", input: {hint: "[--model label] [--effort level] [--worktree] task"} },
+  { name: "unii-agents", description: "List this thread's T3 workers and links" },
+  { name: "unii-tell", description: "Send a follow-up to a T3 worker", input: {hint:"name message"} },
+  { name: "unii-stop", description: "Stop a T3 worker by name", input: {hint:"name"} },
   { name: "unii", description: "UniiChat commands and help", input: { hint: "help, status, history, agents, import, export, computer…" } },
   { name: "unii-tree", description: "Inspect the account memory tree and open the full HTML view" },
   { name: "unii-goal", description: "Work toward a goal until it is satisfied", input: { hint: "task" } },
@@ -174,12 +179,38 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       Chat.saveSettings(chat, arg);
       return arg;
     case "halt": Chat.saveSettings(chat, null); return say("Goal cleared.");
+    case "spawn":
+    case "tell": {
+      if (!s.native) return say("Native workers require T3 Code. In standalone chat ask Unii to delegate.");
+      let rest=arg;
+      const opts: Record<string,string> = {};
+      while (name==="spawn" && rest.startsWith("--")) {
+        const flag = /^--(model|effort|role)\s+(\S+)\s+|^--(worktree)\s+/.exec(rest);
+        if (!flag) return say("Use /unii spawn [--model label] [--effort level] [--worktree] <task>.");
+        if (flag[3]) opts.isolation="worktree";
+        else opts[flag[1]]=flag[2];
+        rest=rest.slice(flag[0].length);
+      }
+      const follow=/^(\S+)\s+([\s\S]+)$/.exec(rest);
+      if (!rest || (name==="tell" && !follow)) return say("Supply a task, or use /unii tell <name> <message>.");
+      const args=name==="spawn"?{tasks:[rest], ...opts}:{name:follow![1],message:follow![2]};
+      const out=await s.native.tool(name,args,s.abort.signal,crypto.randomUUID());
+      if (out.fail) return say(out.text);
+      Chat.push(chat,null,"note",out.text);
+      return;
+    }
     case "stop":
+      if (s.native && (!arg || !chat.tools.agents.has(arg))) {
+        if (!arg) Chat.stop(chat,"Stopped by user.");
+        return say(await s.native.cancel(arg,s.abort.signal));
+      }
       if (arg) Tools.stop(chat.tools, arg);
       else Chat.stop(chat, "Stopped by user.");
       return say("Stop requested.");
     case "agents":
-    case "tab": if (!arg && !fs.existsSync(path.join(mem.dir, "docs/agent"))) return say("Agents: none"); return say(arg ? pretty(Memory.agent_show(mem, arg)) : "Agents: " +
+      if (s.native) return say(await s.native.list(s.abort.signal));
+    case "tab": if (!arg && s.native) return say(await s.native.list(s.abort.signal));
+      if (!arg && !fs.existsSync(path.join(mem.dir, "docs/agent"))) return say("Agents: none"); return say(arg ? pretty(Memory.agent_show(mem, arg)) : "Agents: " +
       (fs.readdirSync(path.join(mem.dir, "docs/agent"), { withFileTypes: true, recursive: false, encoding: "utf8" })
         .map(f => f.name.replace(/\.jsonl$/, "")).join(", ") || "none"));
     case "model":

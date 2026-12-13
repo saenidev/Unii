@@ -48,7 +48,8 @@ export class HostTools {
     const server = this.servers.find(s => s.name === args.server);
     if (!server) return { text: "Unknown T3 server", fail: true };
     const title = server.name + " · " + (args.tool || "list tools");
-    if (!await this.permit(title, args, signal, name === "mcp_list" && server.name === "t3-code")) return { text: "Declined by T3 Code.", fail: true };
+    const discovery = server.name === "t3-code" && (name === "mcp_list" || args.tool === "orchestrator_capabilities");
+    if (!await this.permit(title, args, signal, discovery)) return { text: "Declined by T3 Code.", fail: true };
     signal.throwIfAborted();
     if (this.forward) return this.forward(name, args, signal);
     try {
@@ -79,7 +80,9 @@ export class HostTools {
       }
       const result = await client.callTool({ name: args.tool, arguments: args.arguments }, undefined, { signal, timeout: 600000 });
       const parts = Array.isArray(result.content) ? result.content : [];
-      const text = parts.filter(p => p.type === "text").map(p => p.text).join("\n");
+      const text = server.name === "t3-code" && result.structuredContent != null
+        ? JSON.stringify(result.structuredContent)
+        : parts.filter(p => p.type === "text").map(p => p.text).join("\n");
       const imgs = parts.filter(p => p.type === "image").map(p => ({ type: p.mimeType, data: p.data }));
       return { text: text || JSON.stringify(result.structuredContent ?? "(no text)"), imgs, fail: !!result.isError };
     } catch {
