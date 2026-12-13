@@ -34,6 +34,7 @@ import PROMPT from "./prompt.txt" with { type: "text" };
 import { EFFORTS, Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
 import type { HostTools } from "./Mcp.ts";
+import type { TurnView } from "./TurnView.ts";
 
 export type { Live };
 
@@ -91,6 +92,7 @@ type Hooks = {
 export type Tools = {
   // Embedded clients can use the project root directly, without a main/ subfolder.
   workspace?: boolean;
+  turn?: TurnView;
   host?: HostTools;
   clientModel?: Ask["clientModel"];
   mem     : Memory;
@@ -361,10 +363,14 @@ export namespace Tools {
         if (/^[A-Za-z]/.test(id)) {
           return { text: clip_page(Memory.agent_show(mem, id), at), fail: false };
         }
+        if (tools.turn && !tools.turn.contains(Number(id), n)) {
+          return { text: "That block is outside this turn's memory view.", fail: true };
+        }
         const imgs = n === 1 && at === 0 ? Memory.images(mem, Number(id)) : [];
         return { text: Memory.zoom(mem, Number(id), n, at), fail: false, imgs };
       }
       case "date": {
+        if (tools.turn && !tools.turn.visible(Number(args.id))) return { text: "Outside this turn's view.", fail: true };
         return { text: Memory.date(mem, Number(args.id)), fail: false };
       }
       case "spawn": {
@@ -551,6 +557,9 @@ export namespace Tools {
   // one not of this process is taken back from its log, idle
   export function agent(tools: Tools, name: string): Agent | null {
     const log = tools.agents.has(name) ? null : Memory.agent(tools.mem, name);
+    // Old reports are shared, but only their original workspace may run
+    // the agent again. Never rebind someone else's live jobs to this tab.
+    if (log?.length && log[0].thread !== tools.turn?.session) return null;
     const note = log !== null && log.length > 0 && log[0].kind === "note" ? log[0].text : "";
     const sub = note === SUB_NOTE || note.startsWith(SUB_NOTE + SUB_AT);
     if (sub || note.startsWith(HANDS_NOTE)) {
@@ -610,6 +619,7 @@ export namespace Tools {
 
   // a string: why there is none (Memory.settle)
   export async function view(tools: Tools): Promise<Block[] | string> {
+    if (tools.turn) return tools.turn.blocks();
     const why = await Memory.settle(tools.mem, tools.mem.count, tools.hooks.halt());
     return why ?? Memory.view(tools.mem);
   }

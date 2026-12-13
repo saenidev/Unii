@@ -8,6 +8,23 @@ HTTPS on 8788. T3's Mac client reaches the private account socket over SSH.
 The account name defaults to `local@unii.invalid`. The old Mac data is a
 rollback copy. Never run both hosts against diverging live stores.
 
+### Parallel T3 sessions
+
+The host owns one in-memory log and compactor per account. Each active
+T3 session has a separate model loop, permission channel and tool server.
+Log entries get stable IDs synchronously. A turn's model view excludes
+unfinished peer work and includes its own new entries. If the compactor
+is behind, a bounded excerpt points to the original via zoom. Per-session
+goals and model settings are saved with the account view.
+
+For a real-model overlap check, start an isolated host with an empty
+data directory, account `demo@unii.invalid`, and a distinct port and
+tool port. Run `python3 scripts/parallel-check.py --binary dist/uniichat-t3
+--home <isolated-home> --port <isolated-port>`. This uses two Codex
+calls and synthetic files in two new directories beside the test home.
+The second client must finish its file read before the first is granted
+permission. Never run this test against the live account.
+
 Native Codex and Claude sessions keep their own transcripts. Their memory
 connector can retrieve the shared history and post explicit durable notes.
 It never records their whole sessions. The default Hermes profile reads a

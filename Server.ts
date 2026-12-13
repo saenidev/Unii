@@ -38,6 +38,7 @@ import type { Wallet } from "./Billing.ts";
 import { clip_pages } from "./Clip.ts";
 import { Cloud, type Account, type User } from "./Cloud.ts";
 import { Disk } from "./Disk.ts";
+import { TurnView } from "./TurnView.ts";
 import { Mail } from "./Mail.ts";
 import * as Import from "./Import.ts";
 import { JOBS, Memory, type Given, type Msg as Log, type Share } from "./Memory.ts";
@@ -119,7 +120,9 @@ type Chat = {
   writes: Promise<unknown>;
   held  : Array<() => void> | null;
   wallet: Wallet;
-  // An embedded client (ACP) owns this chat until it closes the session.
+  // The root owns the shared log, compactor and web sockets.
+  parent?: Chat;
+  sessions: Map<string, Chat>;
   observe?: (event: Out) => void;
   // Runtime instructions belong to the current T3 view, never the memory tree.
   clientContext?: string;
@@ -267,13 +270,82 @@ export namespace Chat {
   export let cloud: Cloud;
   export const chats = new Map<string, Chat>();
 
+  function runtime(acct: Account, mem: Memory, key?: string, parent?: Chat): Chat {
+    const tools = Tools.serve(mem, {
+      push   : (agent, kind, text) => Chat.push(chat, agent, kind, text),
+      on     : (agent, ev) => Chat.on(chat, agent, ev),
+      report : (agent, text, stopped) => Chat.report(chat, agent, text, stopped),
+      change : () => Chat.change(chat),
+      pick   : () => chat.pick,
+      halt   : () => chat.halt.signal,
+    }, key);
+    const wallet = parent?.wallet ?? Chat.cloud.billing.wallet({
+      user  : acct.user,
+      mem,
+      batch : () => chat.batch,
+      told  : () => Chat.all(chat, Chat.state(chat)),
+      rest  : () => Chat.free(chat),
+    });
+    const pick = Pick.load(mem.pick, config.OFFER, config.PICK);
+    const chat: Chat = {
+      acct, mem, tools, pick, socks: new Set(), acts: new Map(), busy: false, posts: parent ? 0 : 1, call: null, model: "", check: null, asked: false, open: 0, sent: [], wait: [],
+      halt: new AbortController(), live: [], calls: {}, eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, ending: null,
+      writes: Promise.resolve(), held: null, wallet, parent, sessions: new Map(),
+    };
+    return chat;
+  }
+
+  export function workspace(user: User, session: string, pick: Pick, observe: (event: Out) => void): Chat {
+    const root = Chat.open(user, null, null, true);
+    if (!root) throw Error("UniiChat is restarting. Retry the turn.");
+    if (root.sessions.has(session)) throw Error("This T3 session already has a running turn.");
+    if (root.busy || root.held || Tools.working(root.tools).length) throw Error("The web or terminal client is busy.");
+    const view = new TurnView(root.mem, session, [...root.sessions.values()].map(c => c.tools.turn!));
+    const chat = runtime(root.acct, root.mem, undefined, root);
+    chat.pick = pick;
+    chat.observe = observe;
+    chat.tools.workspace = true;
+    chat.tools.turn = view;
+    chat.tools.pay = root.wallet.pay;
+    root.sessions.set(session, chat);
+    return chat;
+  }
+
+  export function release(chat: Chat): void {
+    const root = chat.parent;
+    if (!root) return;
+    Tools.close(chat.tools);
+    chat.observe = undefined;
+    root.sessions.delete(chat.tools.turn!.session);
+    Chat.free(root);
+  }
+
+  export function goal(chat: Chat): string | null {
+    const turn = chat.tools.turn;
+    return turn ? chat.mem.threads[turn.session]?.goal ?? null : chat.mem.goal;
+  }
+
+  export function saveSettings(chat: Chat, goal = Chat.goal(chat)): void {
+    const turn = chat.tools.turn;
+    if (turn) chat.mem.threads[turn.session] = { pick: chat.pick, goal };
+    else {
+      chat.mem.pick = chat.pick;
+      chat.mem.goal = goal;
+    }
+    Memory.save(chat.mem);
+  }
+
+  function workspaceActive(chat: Chat) {
+    return !!chat.parent || chat.sessions.size > 0;
+  }
+
   // a chat's paid calls ask its wallet (Billing.ts), each sent only while
   // its credit pays it (a balance not told yet is none): its summaries
   // start once told. One
   // moving here takes what ran (`moved`); none opens as this process
   // gives its chats away (null). A chat is kept only once open whole, so
   // one that fails to (throws) is never left half open
-  export function open(user: User, moved: Moved | null = null, peer: Peer | null = null, observe?: (event: Out) => void): Chat | null {
+  export function open(user: User, moved: Moved | null = null, peer: Peer | null = null, embedded = false): Chat | null {
     const cloud = Chat.cloud;
     const old = Chat.chats.get(user.id);
     if (old !== undefined || (Main.given && moved === null)) {
@@ -282,36 +354,16 @@ export namespace Chat {
     const acct = { cloud, user: user.id };
     const dir = config.DIR + "/users/" + user.id;
     const mem = Memory.load(dir, () => Chat.share(chat), (id, ans) => Cloud.act_put(acct, id, ans));
-    const tools = Tools.serve(mem, {
-      push   : (agent, kind, text) => Chat.push(chat, agent, kind, text),
-      on     : (agent, ev) => Chat.on(chat, agent, ev),
-      report : (agent, text, stopped) => Chat.report(chat, agent, text, stopped),
-      change : () => Chat.change(chat),
-      pick   : () => chat.pick,
-      halt   : () => chat.halt.signal,
-    }, moved?.tools.key);
-    const wallet = cloud.billing.wallet({
-      user  : user.id,
-      mem,
-      batch : () => chat.batch,
-      told  : () => Chat.all(chat, Chat.state(chat)),
-      rest  : () => Chat.free(chat),
-    });
-    const pick = Pick.load(mem.pick, config.OFFER, config.PICK);
-    const chat: Chat = {
-      acct, mem, tools, pick, socks: new Set(), acts: new Map(), busy: false, posts: 1, call: null, model: "", check: null, asked: false, open: 0, sent: [], wait: [],
-      halt: new AbortController(), live: [], calls: {}, eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, ending: null,
-      writes: Promise.resolve(), held: null, wallet, observe,
-    };
+    const chat = runtime(acct, mem, moved?.tools.key);
     // a saved pick not offered gave way: told once
     const saved = mem.pick === null ? null : Pick.label(mem.pick as Pick);
-    if (saved !== null && saved !== Pick.label(pick)) {
-      mem.pick = pick;
+    if (saved !== null && saved !== Pick.label(chat.pick)) {
+      mem.pick = chat.pick;
       Memory.save(mem);
-      Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Pick.label(pick) + ".");
+      Chat.note(chat, saved + " isn't offered here, so the chat now runs on " + Pick.label(chat.pick) + ".");
     }
-    mem.pay = tools.pay = wallet.pay;
-    if (mem.count === 0 && !observe) {
+    mem.pay = chat.tools.pay = chat.wallet.pay;
+    if (mem.count === 0 && !embedded) {
       const hello = HELLO + "\n\n" + email_ask(cloud.billing.github !== null);
       Memory.push(mem, [{ kind: "unii", text: hello, line: HELLO_LINE }, { kind: "user", text: user.name }, { kind: "unii", text: SIGNED }]);
     }
@@ -329,7 +381,7 @@ export namespace Chat {
       Memory.pump(mem);
       Chat.progress(chat);
       // After an interrupted ACP process, only the client may initiate a new turn.
-      if (!observe) await Chat.resume(chat, work);
+      if (!embedded) await Chat.resume(chat, work);
     }).finally(() => {
       chat.posts -= 1;
       Chat.change(chat);
@@ -369,7 +421,7 @@ export namespace Chat {
   // no turn, post, agent, summary or paid request runs (one stopped is
   // read on to its end, then billed: Billing.ts book)
   export function idle(chat: Chat): boolean {
-    return !chat.busy && chat.posts === 0 && Tools.working(chat.tools).length === 0 && chat.mem.busy.size === 0 && chat.wallet.booked() === 0;
+    return chat.sessions.size === 0 && !chat.busy && chat.posts === 0 && Tools.working(chat.tools).length === 0 && chat.mem.busy.size === 0 && chat.wallet.booked() === 0;
   }
 
   // stops a chat for good; done at rest, its work logged where it was cut
@@ -402,7 +454,7 @@ export namespace Chat {
       at += size;
     }
     // A T3 turn may have started while the request body was uploading.
-    if (chat.observe) return { error: "Wait for the active T3 turn to finish.", status: 409 };
+    if (workspaceActive(chat)) return { error: "Wait for the active T3 turn to finish.", status: 409 };
     await Chat.writing(chat, async () => Chat.take(chat, await Chat.text(chat, body, at, images, id)));
     return {};
   }
@@ -490,7 +542,7 @@ export namespace Chat {
   // to the next
   export function take(chat: Chat, msg: Msg): void {
     const mem = chat.mem;
-    if (chat.call !== null && Memory.whole(mem, msg.id) === msg.id) {
+    if (chat.call !== null && Memory.whole(mem, msg.id, chat.tools.turn?.visible) === msg.id) {
       chat.sent.push(msg);
       chat.call.send(Memory.say(mem, msg.id, msg.end));
       return;
@@ -529,7 +581,7 @@ export namespace Chat {
 
   // where a call's messages go whole from (a message meanwhile may move it)
   export function from(chat: Chat): number {
-    return Memory.whole(chat.mem, chat.wait[0].id);
+    return Memory.whole(chat.mem, chat.wait[0].id, chat.tools.turn?.visible);
   }
 
   // false: the turn ends
@@ -537,8 +589,9 @@ export namespace Chat {
     const mem = chat.mem;
     const halt = (chat.halt = new AbortController());
     Chat.change(chat);
-    let from = -1;
-    while (from !== Chat.from(chat)) {
+    const viewForTurn = chat.tools.turn;
+    let from = viewForTurn ? Chat.from(chat) : -1;
+    while (!viewForTurn && from !== Chat.from(chat)) {
       from = Chat.from(chat);
       const why = await Memory.settle(mem, from, halt.signal);
       if (why !== null) {
@@ -550,7 +603,7 @@ export namespace Chat {
     }
     const msgs = (chat.sent = chat.wait.splice(0));
     const says = msgs.filter((m) => m.end > from).map((m) => Memory.say(mem, Math.max(m.id, from), m.end));
-    const view = Memory.view(mem, from);
+    const view = viewForTurn?.blocks(from) ?? Memory.view(mem, from);
     const text = says.map((say) => say.text).join("\n\n");
     const imgs = says.flatMap((say) => say.imgs);
     const server = Tools.at(chat.tools, "main");
@@ -582,7 +635,7 @@ export namespace Chat {
     if (end.note) {
       Chat.all(chat, { $: "note", text: end.note });
     }
-    const goal = chat.mem.goal;
+    const goal = Chat.goal(chat);
     if (end.ok && !halt.signal.aborted && chat.wait.length === 0 && goal !== null) {
       return Chat.checked(chat, Chat.check(chat, goal), halt);
     }
@@ -593,12 +646,13 @@ export namespace Chat {
   // the chat as it is now
   export function check(chat: Chat, goal: string): Check<Call> {
     const mem  = chat.mem;
-    const at   = Memory.whole(mem, 0);
-    const tail = Array.from({ length: mem.count - at }, (_, k) => at + k).map((i) => {
+    const scope = chat.tools.turn;
+    const at = Memory.whole(mem, scope?.before ?? 0, scope?.visible);
+    const tail = Array.from({ length: mem.count - at }, (_, k) => at + k).filter(i => !scope || scope.visible(i)).map((i) => {
       const msg = Memory.message(mem, i)!;
       return Memory.line({ l: 0, i }, msg.kind + ": " + msg.text) + "\n";
     });
-    const blocks = [...Memory.view(mem, at), { text: tail.join("") + GOAL_ASK + goal, mark: true }];
+    const blocks = [...(scope?.blocks(at) ?? Memory.view(mem, at)), { text: tail.join("") + GOAL_ASK + goal, mark: true }];
     return { call: AskAI.ask({ ...Chat.share(chat), system: GOAL, blocks, bill: mem.pay?.("chat", "goal") }, () => {}), goal };
   }
 
@@ -611,14 +665,12 @@ export namespace Chat {
     const { call, goal } = (chat.check = check);
     halt.signal.addEventListener("abort", () => call.stop(), { once: true });
     const end = await call.done;
-    const mem = chat.mem;
-    const on = !halt.signal.aborted && mem.goal === goal && chat.wait.length === 0;
+    const on = !halt.signal.aborted && Chat.goal(chat) === goal && chat.wait.length === 0;
     chat.check = null;
     if (on && !end.ok) {
       Chat.note(chat, "No goal check: " + end.text.replace(/\.$/, "") + ". The goal stays; /halt drops it.");
     } else if (on && /^\W*yes\b/i.test(end.text)) {
-      mem.goal = null;
-      Memory.save(mem);
+      Chat.saveSettings(chat, null);
       Chat.note(chat, "Goal met.");
     } else if (on) {
       await Chat.writing(chat, async () => Chat.take(chat, Chat.push(chat, null, "user", GOAL_NO)));
@@ -639,12 +691,13 @@ export namespace Chat {
   // to the chat (in pages), or an agent's log; each told to every view
   export function push(chat: Chat, agent: Agent | null, kind: Kind, text: string, images: string[] = [], more = false, act?: string): Msg {
     if (agent !== null) {
-      const id = Memory.agent_push(chat.mem, agent.name, kind, text);
+      const id = Memory.agent_push(chat.mem, agent.name, kind, text, chat.tools.turn?.session);
       Chat.all(chat, { $: "entry", agent: agent.name, id, kind, text });
       return { id, end: id + 1 };
     }
-    const roots = Memory.push(chat.mem, [{ kind, text, images, more, act }]);
+    const roots = Memory.push(chat.mem, [{ kind, text, images, more, act, thread: chat.tools.turn?.session }]);
     for (const { i, kind, text, date, images } of roots) {
+      chat.tools.turn?.own.add(i);
       Chat.all(chat, { $: "entry", id: i, kind, text, date, images });
     }
     return { id: roots[0].i, end: chat.mem.count };
@@ -724,7 +777,7 @@ export namespace Chat {
     Chat.live(chat, agent, []);
     Chat.hold(chat, () => {
       chat.posts += 1;
-      const msg = Chat.chats.get(chat.acct.user) !== chat ? null : Chat.push(chat, null, "work", text);
+      const msg = Chat.chats.get(chat.acct.user) !== (chat.parent ?? chat) ? null : Chat.push(chat, null, "work", text);
       if (msg !== null && !stopped && Chat.cloud.billing.refuse(chat.acct.user, 0) === null) {
         Chat.take(chat, msg);
       }
@@ -1063,6 +1116,8 @@ export namespace Chat {
 
   export function all(chat: Chat, msg: Out): void {
     chat.observe?.(msg);
+    // Only durable entries go to the shared web/terminal transcript.
+    if (chat.parent && msg.$ === "entry" && msg.kind !== "mind") Chat.all(chat.parent, msg);
     chat.socks.forEach((sock) => Chat.send(sock, msg));
   }
 
@@ -1236,7 +1291,7 @@ export namespace Chat {
       }
       case "goal": {
         const goal = msg.text === null ? null : String(msg.text);
-        if (chat.observe && goal !== null) return { error: "Wait for the active T3 turn to finish.", status: 409 };
+        if (workspaceActive(chat) && goal !== null) return { error: "Wait for the active T3 turn to finish.", status: 409 };
         if (goal === chat.mem.goal) {
           return {};
         }
@@ -1286,7 +1341,7 @@ export namespace Chat {
   export async function post(chat: Chat, id: string, msg: any): Promise<Answer> {
     // Web and terminal messages must not inherit a running ACP client's
     // project directory, permissions or MCP transports.
-    if (chat.observe && (msg.$ === "say" || msg.$ === "import")) {
+    if (workspaceActive(chat) && (msg.$ === "say" || msg.$ === "import")) {
       return { error: "UniiChat is using a T3 workspace. Wait for that turn to finish or stop it before sending.", status: 409 };
     }
     const disk = fs.statfsSync(config.DIR);
@@ -1315,7 +1370,7 @@ export namespace Chat {
           return await Chat.say(chat, id, msg.sizes.split(",").filter(Boolean).map(Number), body);
         }
         case "import": {
-          if (chat.observe) return { error: "Wait for the active T3 turn to finish.", status: 409 };
+          if (workspaceActive(chat)) return { error: "Wait for the active T3 turn to finish.", status: 409 };
           return await Chat.writing(chat, () => Chat.ingest(chat, id, body));
         }
         case "voice": {
@@ -1485,8 +1540,9 @@ export namespace Main {
     if (owed !== null) {
       return Response.json({ error: owed }, { status: 409 });
     }
-    Cloud.leave(cloud, user);
     const chat = Chat.chats.get(user.id);
+    if (chat?.sessions.size) return Response.json({ error: "Stop active T3 turns before deleting the account." }, { status: 409 });
+    Cloud.leave(cloud, user);
     await (chat === undefined ? Promise.resolve() : Chat.end(chat));
     const why = await Cloud.close(cloud, user, req);
     if (why !== null) {

@@ -1,6 +1,5 @@
-// T3 ACP v1. The local host and all clients use one chat per account.
-// T3 sessions are views. Only the turn at the front of the account queue
-// has a live T3 workspace, permission channel and MCP credentials.
+// T3 ACP v1. Each session has its own runtime and workspace. All sessions
+// on an account append synchronously to one memory tree.
 import { Billing } from "./Billing.ts";
 import { noteId, validateNote } from "./Note.ts";
 import { HostTools, type HostServer } from "./Mcp.ts";
@@ -25,20 +24,6 @@ type Send = (msg: object) => void;
 export type LiveChat = NonNullable<ReturnType<typeof Chat.open>>;
 const choices = (values: string[]) => values.map(value => ({ value, name: value }));
 const catalog = Pick.models(config.OFFER.vendors, config.OFFER.models);
-const queues = new Map<string, Promise<void>>();
-const current = new Map<string, Session>();
-
-async function serialized<T>(account: string, work: () => Promise<T>) {
-  const before = queues.get(account) ?? Promise.resolve();
-  const next = Promise.withResolvers<void>();
-  queues.set(account, next.promise);
-  await before;
-  try { return await work(); }
-  finally {
-    next.resolve();
-    if (queues.get(account) === next.promise) queues.delete(account);
-  }
-}
 
 export function options(pick: Pick) {
   const model = Pick.model(pick.vendor, pick.model)!;
@@ -166,13 +151,8 @@ export class Session {
     fs.mkdirSync(config.DIR, { recursive: true, mode: 0o700 });
     Chat.cloud ??= Cloud.open(() => {}, () => {}, async () => null);
     const user = Billing.here(Chat.cloud, this.api.account);
-    const chat = Chat.open(user, null, null, this.observe);
-    if (!chat) throw Error("UniiChat is restarting. Retry the turn.");
-    if (chat.observe && chat.observe !== this.observe) throw Error("This account already has an active T3 turn.");
-    if (chat.busy || chat.held || Tools.working(chat.tools).length) throw Error("UniiChat is working in another view. Wait for the turn to finish.");
-    chat.observe = this.observe;
+    const chat = Chat.workspace(user, this.id, this.pick, this.observe);
     this.chat = chat;
-    chat.tools.workspace = true;
     chat.tools.host = this.host;
     if (this.remote) chat.tools.clientModel = (ask, on, signal) => this.api.operation(this.id, "model", ask, signal, on);
     Tools.attach(chat.tools, this.id, "t3", "t3-acp", {
@@ -192,7 +172,7 @@ export class Session {
     chat.tools.host = undefined;
     chat.tools.clientModel = undefined;
     this.chat = undefined;
-    Chat.free(chat);
+    Chat.release(chat);
   }
 
   device(msg: Server) {
@@ -230,23 +210,18 @@ export class Session {
 
   async prompt(parts: any[]) {
     const parsed = parts[0]?.type === "text" ? parseCommand(parts[0].text) : null;
-    const owner = current.get(this.api.account);
-    if (owner && parsed && ["stop", "halt", "status", "tab"].includes(parsed.name) && owner.chat) {
-      await command(this, owner.chat, parsed);
-      return { stopReason: "end_turn" };
+    if (this.running) {
+      if (this.chat && parsed && ["stop", "halt", "status", "tab"].includes(parsed.name)) {
+        await command(this, this.chat, parsed);
+        return { stopReason: "end_turn" };
+      }
+      throw Error("A prompt is already running in this T3 session.");
     }
-    if (this.running) throw Error("A prompt is already running in this session.");
     this.abort = new AbortController();
     this.cancelled = false;
-    this.running = serialized(this.api.account, async () => {
-      if (this.cancelled) return { stopReason: "cancelled" };
-      current.set(this.api.account, this);
-      try { return await this.turn(parts, parsed); }
-      finally {
-        current.delete(this.api.account);
-        this.detach();
-        await Disk.synced();
-      }
+    this.running = this.turn(parts, parsed).finally(async () => {
+      this.detach();
+      await Disk.synced();
     });
     try { return await this.running; }
     finally { this.running = undefined; }
@@ -292,11 +267,11 @@ export class Session {
       if (!text.length && !images.length) throw Error("An empty prompt cannot start a turn.");
       if (this.cancelled) return { stopReason: "cancelled" };
       chat.clientContext = [this.instructions, this.runtime,
-        "T3 Code workspace for this turn: " + this.cwd + ". Use the device t3 for project operations. Other projects in memory are historical context.",
+        "T3 thread " + this.id.slice(0, 8) + " workspace for this turn: " + this.cwd + ". Use the device t3 for project operations. Other projects in memory are historical context.",
         ...(this.host.servers.length ? ["Use mcp_list to discover and mcp_call to run T3 tools. Server names: " + this.host.servers.map(x => x.name).join(", ")] : []),
       ].filter(Boolean).join("\n\n");
-      chat.mem.pick = chat.pick = this.pick;
-      Memory.save(chat.mem);
+      chat.pick = this.pick;
+      Chat.saveSettings(chat);
       chat.wait.push(Chat.push(chat, null, "user", text.join("\n\n"), images));
       await Chat.turn(chat);
       // A detached Unii agent reports back by opening a follow-up turn.
@@ -434,7 +409,7 @@ export class Provider {
         const user = Chat.cloud.db.query("select id from users where email = ?").get(this.account) as { id: number } | null;
         if (user) {
           const saved = Memory.saved(path.join(config.DIR, "users", String(user.id)));
-          session.pick = Pick.load(saved?.pick ?? null, config.OFFER, config.PICK);
+          session.pick = Pick.load(saved?.threads?.[id]?.pick ?? saved?.pick ?? null, config.OFFER, config.PICK);
         }
       }
       if (this.sessions.has(id)) throw Error("Session already open.");

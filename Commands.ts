@@ -121,7 +121,10 @@ async function history(s: Session, chat: LiveChat, arg: string): Promise<string>
       await fh.writeFile(chunk);
     }
     const size = (await fh.stat()).size;
-    const out = await Chat.writing(chat, () => Chat.ingest(chat, crypto.randomUUID(), { fh, size }));
+    const out = await Chat.writing(chat, async () => {
+      if (chat.sessions.size > 1) throw Error("Wait for the other T3 turns to finish before importing history.");
+      return Chat.ingest(chat, crypto.randomUUID(), { fh, size });
+    });
     if (out.error) throw Error(out.error);
     return "Imported " + total + (out.going ? ". Summaries are running in the background." : ".");
   } finally { await fh.close(); }
@@ -130,12 +133,14 @@ async function history(s: Session, chat: LiveChat, arg: string): Promise<string>
 export async function command(s: Session, chat: LiveChat, { name, arg }: Command): Promise<string | undefined> {
   const say = (text: string) => { s.text(text); return undefined; };
   const mem = chat.mem;
+  const root = chat.parent ?? chat;
   switch (name) {
     case "help": return say(help);
     case "status":
     case "account": return say("**UniiChat** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +
-      "\n\nGoal: " + (mem.goal ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") +
-      "\n\nImport: " + (chat.batch ? (mem.hold[1] || "summarizing") : "idle") + " · [Account](" + config.SITE + "/account)");
+      "\n\nGoal: " + (Chat.goal(chat) ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") +
+      "\n\nOther active T3 turns: " + Math.max(0, root.sessions.size - 1) +
+      "\n\nImport: " + (root.batch ? (mem.hold[1] || "summarizing") : "idle") + " · [Account](" + config.SITE + "/account)");
     case "web": return say("[Open this account in UniiChat](" + config.SITE + "). Use the local sign-in script if prompted.");
     case "devices": return say(Tools.devices(chat.tools).text);
     case "mcp": {
@@ -165,11 +170,10 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
     }
     case "date": return say(Memory.date(mem, Number(arg.replace(/^#/, ""))));
     case "goal":
-      if (!arg) return say("Goal: " + (mem.goal ?? "none"));
-      mem.goal = arg;
-      Memory.save(mem);
+      if (!arg) return say("Goal: " + (Chat.goal(chat) ?? "none"));
+      Chat.saveSettings(chat, arg);
       return arg;
-    case "halt": mem.goal = null; Memory.save(mem); return say("Goal cleared.");
+    case "halt": Chat.saveSettings(chat, null); return say("Goal cleared.");
     case "stop":
       if (arg) Tools.stop(chat.tools, arg);
       else Chat.stop(chat, "Stopped by user.");
@@ -185,8 +189,8 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       if (!arg) return say(list.map(([key]) => key + (s.pick[name] === key ? " (current)" : "")).join(", "));
       const next = Pick.move(s.pick, name, config.OFFER, arg);
       if (!next) return say("Available: " + list.map(([key]) => key).join(", "));
-      s.pick = chat.pick = mem.pick = next;
-      Memory.save(mem);
+      s.pick = chat.pick = next;
+      Chat.saveSettings(chat);
       Chat.change(chat);
       s.configChanged();
       return say("Selected " + Pick.label(next));
@@ -212,7 +216,7 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       s.nextImages.push(key);
       return say("Image attached to the next message.");
     }
-    case "import": return say(await history(s, chat, arg));
+    case "import": return say(await history(s, root, arg));
     default: return say(help);
   }
 }

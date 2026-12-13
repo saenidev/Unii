@@ -15,7 +15,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Memory, type LogReader } from "./Memory.ts";
 
 type Part = { l: number; i: number };
-type Message = { i: number; text: string; date: string; kind: string; source?: string; sourceId?: number; more?: boolean; imported?: boolean };
+type Message = { i: number; text: string; date: string; kind: string; source?: string; sourceId?: number; more?: boolean; imported?: boolean; thread?: string };
 type Query = { query: string; before?: number; limit: number; includeTools: boolean };
 const text = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -68,7 +68,7 @@ export class Snapshot {
     }
     const msg = this.message(id);
     const end = Math.min(msg.text.length, at + 6000);
-    return { warning: boundary, id, date: msg.date, kind: msg.kind, source: msg.source, sourceId: msg.sourceId, imported: !!msg.imported,
+    return { warning: boundary, id, date: msg.date, kind: msg.kind, thread: msg.thread, source: msg.source, sourceId: msg.sourceId, imported: !!msg.imported,
       text: msg.text.slice(at, end), nextAt: end < msg.text.length ? end : null };
   }
 
@@ -84,7 +84,7 @@ export class Snapshot {
       const at = match ? (match.find() ? match.start() : -1) : msg.text.toLowerCase().indexOf(key);
       if (at < 0) continue;
       const start = Math.max(0, at - 100);
-      hits.push({ id: i, kind: msg.kind, date: msg.date, imported: !!msg.imported, at: start, excerpt: msg.text.slice(start, start + 420) });
+      hits.push({ id: i, kind: msg.kind, thread: msg.thread, date: msg.date, imported: !!msg.imported, at: start, excerpt: msg.text.slice(start, start + 420) });
     }
     return { warning: boundary, hits, nextBefore: i || null };
   }
@@ -102,7 +102,7 @@ export class Snapshot {
       if (!matches.length) continue;
       const score = matches.length + (body.includes(fold(words)) ? 1 : 0) + (m.kind === "note" ? 0.5 : 0);
       const at = Math.max(0, Math.min(...matches) - 80);
-      hits.push({ id:i, kind:m.kind, date:m.date, at, excerpt:m.text.slice(at, at + 380), score });
+      hits.push({ id:i, kind:m.kind, thread:m.thread, date:m.date, at, excerpt:m.text.slice(at, at + 380), score });
       if (hits.length > top * 2) {
         hits.sort((a,b) => b.score - a.score || b.id - a.id);
         hits.length = top;

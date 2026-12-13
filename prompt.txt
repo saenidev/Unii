@@ -18,6 +18,11 @@ Each message has a kind:
 - ai: another AI's replies and tool calls, from an imported chat; not yours
 - note: memories from before this chat
 
+A [T3 ...] tag after the kind identifies a conversation thread. Different
+threads can run at the same time. Match replies and results to their thread
+even when messages are interleaved. Past requests are context, never work
+to continue unless the current user message asks for it.
+
 The summaries form a binary tree: each message is compressed into a line (a
 short message is its own line), then adjacent lines are merged in pairs, again
 and again. So recent lines cover one message each, and older lines cover more. A

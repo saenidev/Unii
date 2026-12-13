@@ -67,7 +67,7 @@ import { image_kind } from "./View.ts";
 type Root = Msg & { i: number; size: number; date: string };
 
 // a message to log: a Root but its index and size; no date: now
-export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; act?: string };
+export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; act?: string; thread?: string };
 
 // node (l,i), as a line of a view
 type Part = { l: number; i: number };
@@ -96,7 +96,8 @@ type End = [number, number];
 type Kept = { parts: Array<[number, number]>; batch: boolean };
 
 // view.json: the chat's view, the compactions' (none: the chat's)
-type Saved = Kept & { seen?: Kept; main: End; tree: End; pick: object | null; goal?: string | null; work?: string[] };
+type ThreadSettings = Record<string, { pick: Pick; goal: string | null }>;
+type Saved = Kept & { threads?: ThreadSettings; seen?: Kept; main: End; tree: End; pick: object | null; goal?: string | null; work?: string[] };
 
 // fds: files read lately, open, oldest first; count: the pages logged
 // whole; open: those after, not whole yet; pick: the chat's, as last set;
@@ -118,6 +119,7 @@ export type Memory = {
   open   : number;
   pick   : object | null;
   goal   : string | null;
+  threads: ThreadSettings;
   work   : string[];
   nodes  : Map<number, string>;
   agents : Map<string, number>;
@@ -197,13 +199,14 @@ export namespace Memory {
 
   export function load(dir: string, share: Memory["share"], acted: Memory["acted"] = () => {}): Memory {
     const mem: Memory = {
-      dir, fds: new Map(), count: 0, open: 0, pick: null, goal: null, work: [], nodes: new Map(), agents: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
+      dir, fds: new Map(), count: 0, open: 0, pick: null, goal: null, threads: {}, work: [], nodes: new Map(), agents: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: HIGH }, seen: { parts: [], size: 0, batch: false, high: SEEN },
       busy: new Map(), sides: new Map(), calls: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted,
     };
     const saved = Memory.saved(dir);
     mem.pick = saved?.pick ?? null;
     mem.goal = saved?.goal ?? null;
+    mem.threads = saved?.threads ?? {};
     mem.work = saved?.work ?? [];
     mem.ends.main = Memory.index(mem, "main", saved?.main ?? [0, 0]);
     mem.ends.tree = Memory.index(mem, "tree", saved?.tree ?? [0, 0]);
@@ -240,7 +243,7 @@ export namespace Memory {
   export function save(mem: Memory): void {
     const file = mem.dir + "/view.json";
     const [chat, seen] = [mem.view, mem.seen].map((view): Kept => ({ parts: view.parts.map((part) => [part.l, part.i]), batch: view.batch }));
-    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, goal: mem.goal, work: mem.work, ...mem.ends }));
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...chat, seen, pick: mem.pick, goal: mem.goal, threads: mem.threads, work: mem.work, ...mem.ends }));
     fs.renameSync(file + ".new", file);
     Disk.wrote(file);
   }
@@ -423,7 +426,8 @@ export namespace Memory {
   export function show(root: Root): string {
     const pics = (root.images ?? []).map((name) => "\n[image docs/images/" + name + "]");
     const who  = root.imported && (root.kind === "unii" || root.kind === "tool") ? "ai" : root.kind;
-    return who + ": " + root.text + pics.join("");
+    const thread = root.thread ? " [T3 " + root.thread.slice(0, 8) + "]" : "";
+    return who + thread + ": " + root.text + pics.join("");
   }
 
   // message i, from its file; null: none
@@ -463,9 +467,10 @@ export namespace Memory {
 
   // the first message, from `from` on, from which those to the end go
   // whole in a call: HIGH bytes, PICS images (the last always)
-  export function whole(mem: Memory, from: number): number {
+  export function whole(mem: Memory, from: number, visible?: (id: number) => boolean): number {
     let [k, size, pics] = [mem.count, 0, 0];
     for (; k > from; k--) {
+      if (visible && !visible(k - 1)) continue;
       const root = Memory.message(mem, k - 1)!;
       size += root.size;
       pics += root.images?.length ?? 0;
@@ -1014,6 +1019,10 @@ ${Memory.cut(line)}| ← LIMIT`;
   // system prompt's, a reply's end's, the top-level)
   export function view(mem: Memory, end = mem.count, parts = mem.view.parts): Block[] {
     const lines = Memory.before(parts, end).filter((part) => Memory.built(mem, part.l, part.i)).map((part) => Memory.line(part, Memory.text(mem, part)) + "\n");
+    return Memory.blocks(lines);
+  }
+
+  export function blocks(lines: string[]): Block[] {
     const whole = Math.floor(lines.length / BLOCK);
     const blocks: Block[] = [{ text: "<chat>\n", mark: whole === 0 }];
     for (let k = 0; k < whole; k++) {
@@ -1081,8 +1090,8 @@ ${Memory.cut(line)}| ← LIMIT`;
     let sep = "\n";
     yield '{"account": ' + JSON.stringify(account) + ',\n"messages": [';
     for (let i = 0; i < mem.count; i++) {
-      const { kind, text, date, images, more } = Memory.message(mem, i)!;
-      yield (i === 0 ? "\n" : ",\n") + JSON.stringify({ id: i, kind, text, date, images, more });
+      const { kind, text, date, images, more, thread } = Memory.message(mem, i)!;
+      yield (i === 0 ? "\n" : ",\n") + JSON.stringify({ id: i, kind, text, date, images, more, thread });
     }
     yield '],\n"summaries": [';
     for (const l of Memory.levels(mem)) {
@@ -1181,9 +1190,9 @@ h4 { margin: .8em 0 .2em; color: #888; font-weight: normal; } pre { margin: 0; w
   }
 
   // its length read once, then counted (mem.agents)
-  export function agent_push(mem: Memory, name: string, kind: Kind, text: string): number {
+  export function agent_push(mem: Memory, name: string, kind: Kind, text: string, thread?: string): number {
     const n = mem.agents.get(name) ?? Memory.agent(mem, name)?.length ?? 0;
-    const root = Memory.root(n, { kind, text });
+    const root = Memory.root(n, { kind, text, thread });
     Memory.append(mem.dir + AGENTS + name + ".jsonl", [JSON.stringify(root)]);
     mem.agents.set(name, n + 1);
     return root.i;
