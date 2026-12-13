@@ -9,7 +9,11 @@ in T3's model picker, then send `/unii help`. For local builds use
 `bun install --frozen-lockfile` and `bun run check`.
 
 See [the private VPS and memory connector guide](HOSTING.md) for the shared
-account deployment. The standalone server instructions follow.
+account deployment. Open **Unii controls** in the browser menu, or use
+`/unii health`, `/unii usage`, `/unii recall <topic>`, `/unii memory` and
+`/unii recover` in the terminal or T3. The [harness guide](HARNESS.md)
+explains what is shared, how to correct a memory and how to recover work.
+The standalone server instructions follow.
 
 [▶ Watch the announcement video](https://x.com/VictorTaelin/status/2108200878553588091)
 

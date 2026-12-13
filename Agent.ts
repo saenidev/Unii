@@ -36,6 +36,9 @@ import { Anthropic } from "./Anthropic.ts";
 import { subscription } from "./Subscription.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Price, type Usage } from "./Price.ts";
+import { redact } from "./Privacy.ts";
+import { observed } from "./Health.ts";
+import { emptyTotals, addTokens, apiTokens, type Totals } from "./Usage.ts";
 import { live_push } from "./View.ts";
 import { Machine, type Spec } from "./Machine.ts";
 import * as config from "./Config.ts";
@@ -53,6 +56,7 @@ export type Read = { bytes: number; done: boolean };
 
 // a running call: the messages sent mid-run not taken yet
 type Run = {
+  totals: Totals;
   ask   : Ask;
   on    : (ev: Event) => void;
   sent  : Say[];
@@ -142,7 +146,8 @@ export namespace Agent {
 
   export function ask(ask: Ask, on: (ev: Event) => void): Try {
     const end = AskAI.end("");
-    const run: Run = { ask, on, sent: [], abort: new AbortController(), end };
+    const at = Date.now();
+    const run: Run = { ask, on, sent: [], abort: new AbortController(), end, totals: emptyTotals() };
     const send = (say: Say) => run.sent.push(say);
     const stop = () => {
       end.text = "stopped";
@@ -151,12 +156,14 @@ export namespace Agent {
     const done = (async () => {
       try {
         if (ask.clientModel && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
-          end.text = await ask.clientModel(ask, on, run.abort.signal);
+          const remote = await ask.clientModel(ask, on, run.abort.signal);
+          if (typeof remote !== "string") addTokens(run.totals, remote.usage);
+          end.text = typeof remote === "string" ? remote : remote.text;
           end.ok = true;
         } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
           throw Error("This model needs the Mac T3 client. Choose GPT-6.3 Astra or GPT-6.2 Sol on the VPS.");
         } else if (ask.vendor === "codex" || ask.vendor === "antigravity") {
-          end.text = await subscription(ask, on, run.abort.signal);
+          end.text = await subscription(ask, on, run.abort.signal, usage => addTokens(run.totals, usage));
           end.ok = true;
         } else if (ask.vendor === "claude-api") {
           await Agent.loop(Anthropic.wire, run);
@@ -168,6 +175,10 @@ export namespace Agent {
       }
       end.ok   = end.ok && !run.abort.signal.aborted;
       end.left = run.sent;
+      observed(ask, end.ok, end.text);
+      ask.meter?.({ ...run.totals, at, ms: Date.now() - at, ok: end.ok, model: ask.model, vendor: ask.vendor,
+        service: ask.service ?? "chat", sourceBytes: ask.sourceBytes, outputBytes: end.ok ? Buffer.byteLength(end.text) : 0,
+        inputBytes: ask.blocks.reduce((n,b) => n + Buffer.byteLength(b.text), Buffer.byteLength(ask.system)) });
       return end;
     })();
     return { send, stop, done };
@@ -258,7 +269,7 @@ export namespace Agent {
         }
         const { res, step } = got;
         if (step.stop === "down") {
-          console.error(model + ": " + step.why.slice(0, 300));
+          console.error(model + ": " + redact(step.why).slice(0, 300));
         }
         if (step.stop !== "busy" || k >= TRIES) {
           return step.stop === "busy" ? { ...step, stop: "down" } : step;
@@ -293,7 +304,7 @@ export namespace Agent {
   // import's; the model's first says why
   export function hold(model: string, own: string, why: string): void {
     if (Agent.room(model).asking++ === 0) {
-      console.error(model + ": " + why.slice(0, 300) + ": its requests ask again");
+      console.error(model + ": " + redact(why).slice(0, 300) + ": its requests ask again");
     }
     Agent.room(own).busy += 1;
   }
@@ -389,6 +400,7 @@ export namespace Agent {
     flight.end();
     const { vendor, model, effort, speed } = run.ask;
     const use = res?.ok ? Agent.used(wire.usage(st), read, json) : null;
+    if (res?.ok) addTokens(run.totals, apiTokens(run.ask, wire.usage(st)));
     grant.end(use && { run: { vendor, model, effort, speed }, use });
     const cut = use !== null && use.output >= grant.max ? grant.cut : null;
     return { res, step: cut === null ? step : Agent.fail(cut, seen) };
@@ -487,7 +499,7 @@ export namespace Agent {
     }
     try {
       const out = await Agent.call(run, use.name, use.input);
-      return { ...out, text: out.text || "(no output)" };
+      return { ...out, text: redact(out.text || "(no output)") };
     } catch (err: any) {
       const why = run.abort.signal.aborted ? "(stopped)" : err.message;
       return { text: why, fail: true };

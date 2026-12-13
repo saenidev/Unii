@@ -46,9 +46,38 @@
 </div>
 <div id="menu" popover>
   <button data-go="/account">Account</button>
+  <button type="button" class="controls">Unii controls</button>
   <button class="imp">Import History</button>
   <button class="out">Sign out</button>
 </div>
+<section id="unii-controls" popover aria-labelledby="controls-title">
+  <div class="control-head">
+    <strong id="controls-title">Unii controls</strong>
+    <button type="button" popovertarget="unii-controls" popovertargetaction="hide" aria-label="Close controls">×</button>
+  </div>
+  <nav aria-label="Unii controls">
+    <button type="button" data-query="health refresh">Providers</button>
+    <button type="button" data-query="usage">Usage</button>
+    <button type="button" data-query="memory">Memory</button>
+    <button type="button" data-query="recover">Recovery</button>
+  </nav>
+  <div class="response" aria-live="polite" role="status" tabindex="0"></div>
+  <form autocomplete="off">
+    <select id="control-action" aria-label="Action">
+      <option value="">/unii</option>
+      <option value="recall">Recall</option>
+      <option value="memory pin">Pin</option>
+      <option value="memory unpin">Unpin</option>
+      <option value="memory correct">Correct</option>
+      <option value="memory supersede">Supersede</option>
+      <option value="memory forget">Forget</option>
+      <option value="memory restore">Restore</option>
+      <option value="recover resume">Resume</option>
+    </select>
+    <input id="control-input" type="text" maxlength="2048" aria-label="Unii command" placeholder="Command or help" spellcheck="false">
+    <button type="submit" class="run">Run</button>
+  </form>
+</section>
 <!-- before an import or a payment, once per account (main.ts warned) -->
 <div id="risk" popover="manual">
   <p class="title">⚠️ WARNING: use at your own risk</p>

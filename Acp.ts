@@ -3,6 +3,10 @@
 import { workspaceJob, permissionRequest } from "./ClientTools.ts";
 import { Billing } from "./Billing.ts";
 import { noteId, validateNote } from "./Note.ts";
+import { projectKey } from "./MemoryRules.ts";
+import { preflight } from "./Providers.ts";
+import type { ProbeClient } from "./Health.ts";
+import { checkpoint } from "./Recovery.ts";
 import { HostTools, type HostServer } from "./Mcp.ts";
 import { T3Workers } from "./T3Workers.ts";
 import { commands, command, parseCommand } from "./Commands.ts";
@@ -53,11 +57,13 @@ function setup(session: Session) {
 }
 
 export class Session {
+  disconnected = false;
   chat?: LiveChat;
   abort = new AbortController();
   running?: Promise<{ stopReason: string }>;
   host: HostTools;
   native?: T3Workers;
+  probe?: ProbeClient;
   computer = false;
   folded = false;
   expanded = new Set<string>();
@@ -151,9 +157,10 @@ export class Session {
     const user = Billing.here(Chat.cloud, this.api.account);
     const chat = Chat.workspace(user, this.id, this.pick, this.observe);
     this.chat = chat;
+    chat.project = projectKey(this.cwd);
     chat.tools.host = this.host;
     chat.tools.native = this.native;
-    if (this.remote) chat.tools.clientModel = (ask, on, signal) => this.api.operation(this.id, "model", ask, signal, on);
+    if (this.remote) chat.tools.clientModel = (ask, on, signal) => this.api.operation(this.id, "model", { ...ask, returnUsage: true }, signal, on);
     Tools.attach(chat.tools, this.id, "t3", "t3-acp", {
       work: this.cwd, computer: this.computer, live: () => this.active,
       send: (msg) => this.device(msg as Server),
@@ -173,6 +180,17 @@ export class Session {
     chat.tools.clientModel = undefined;
     this.chat = undefined;
     Chat.release(chat);
+  }
+
+  async receiveReports(chat: LiveChat, run: boolean) {
+    const reports: string[] = [];
+    await this.native?.deliver((key, text) => {
+      if (Cloud.act_get(chat.acct, key)) return;
+      const msg = Chat.push(chat, null, "work", text, [], false, key);
+      reports.push(text);
+      if (run) chat.wait.push(msg);
+    });
+    return reports;
   }
 
   device(msg: Server) {
@@ -205,7 +223,10 @@ export class Session {
   }
 
   async prompt(parts: any[]) {
-    const parsed = parts[0]?.type === "text" ? parseCommand(parts[0].text) : null;
+    const first = parts[0]?.type === "text" ? parts[0].text : "";
+    const wrapper = /^<t3_code_instructions>([\s\S]*?)<\/t3_code_instructions>\s*<user_request>\s*([\s\S]*)\s*<\/user_request>\s*$/.exec(first);
+    const parsed = parseCommand(wrapper?.[2] ?? first);
+    if (parsed && wrapper) this.instructions = wrapper[1].trim();
     if (this.running) {
       if (this.chat && parsed && ["stop", "halt", "status", "tab"].includes(parsed.name)) {
         await command(this, this.chat, parsed);
@@ -232,9 +253,23 @@ export class Session {
     this.memoryTool = undefined;
     try {
       const text: string[] = [];
+      // T3 may already have completed a child. Verify and persist that
+      // terminal wake before asking if the parent model can respond.
+      const wake = !parsed && !!this.native && parts.some(p => p.type === "text" &&
+        /Delegated task \S+.*? \[(completed|failed|interrupted|cancelled)\]/.test(p.text));
+      if ((!parsed && !wake) || (parsed?.name === "goal" && parsed.arg) || (parsed?.name === "voice" && parsed.arg) ||
+          (parsed?.name === "recover" && parsed.arg === "resume turn")) {
+        await preflight(this.pick, this.probe);
+        if (this.cancelled) return { stopReason: "cancelled" };
+      }
       if (parsed) {
         const message = await command(this, chat, parsed);
-        if (message === undefined) return { stopReason: this.cancelled ? "cancelled" : "end_turn" };
+        if (message === undefined) {
+          if (parsed.name === "recover") {
+            while (chat.busy || Tools.working(chat.tools).length) await Bun.sleep(35);
+          }
+          return { stopReason: this.cancelled ? "cancelled" : "end_turn" };
+        }
         text.push(message);
       }
       const images = this.nextImages.splice(0);
@@ -273,16 +308,25 @@ export class Session {
       const message = text.join("\n\n");
       const reports = await this.native?.completion(message, this.abort.signal);
       if (reports) {
-        if (reports.length === 0) return {stopReason:"end_turn"};
-        for (const report of reports) chat.wait.push(Chat.push(chat, null, "work", report));
+        if (!(await this.receiveReports(chat, true)).length) return {stopReason:"end_turn"};
+        try { await preflight(this.pick, this.probe); }
+        catch (error) {
+          checkpoint(chat.mem.dir, "turn", this.id, "interrupted", chat.wait[0]?.id, chat.project);
+          throw error;
+        }
       } else {
+        if (wake) await preflight(this.pick, this.probe);
+        if (this.cancelled) return {stopReason:"cancelled"};
         chat.wait.push(Chat.push(chat, null, "user", message, images));
       }
+      const anchor = chat.wait[0]?.id;
+      checkpoint(chat.mem.dir, "turn", this.id, "running", anchor, chat.project);
       await Chat.turn(chat);
       // Only internal agents need this channel kept open. Native tasks
       // finish independently and T3 wakes the parent with a new prompt.
       while (chat.busy || Tools.working(chat.tools).length) await Bun.sleep(35);
       await Disk.synced();
+      checkpoint(chat.mem.dir, "turn", this.id, this.disconnected ? "interrupted" : this.failure && !this.cancelled ? "failed" : "complete", anchor, chat.project);
       if (this.cancelled) return { stopReason: "cancelled" };
       if (this.failure) throw Error(this.failure);
       return { stopReason: "end_turn" };
@@ -303,6 +347,7 @@ export class Session {
   }
 
   async close() {
+    this.disconnected = this.active;
     this.cancel();
     await this.running?.catch(() => {});
     this.detach();
@@ -376,17 +421,31 @@ export class Provider {
   }
 
   async handle(method: string, p: any) {
-    if (method === "uniichat/note") {
-      const memory = validateNote(p.memory);
-      const key = noteId(memory);
+    if (method === "uniichat/note" || method === "uniichat/manage") {
+      const memory = method === "uniichat/note" ? validateNote(p.memory) : "";
+      const project = typeof p.project === "string" ? projectKey(p.project) : undefined;
+      const key = noteId(project ? project + "\n" + memory : memory);
       const user = Billing.here(Chat.cloud, this.account);
-      const chat = Chat.open(user);
+      const chat = Chat.open(user, null, null, true);
       if (!chat) throw Error("The account host is restarting.");
       chat.posts++;
       try {
         return await Chat.writing(chat, async () => {
-          if (Cloud.act_get(chat.acct, key)) return { saved: true, duplicate: true };
-          const msg = Chat.push(chat, null, "note", memory, [], false, key);
+          if (method === "uniichat/manage") return { saved: true, ...await Chat.manage(chat, p) };
+          if (Cloud.act_get(chat.acct, key)) {
+            // An earlier caller may have lost its acknowledgement. A SQLite
+            // marker alone isn't proof that the corresponding log survived.
+            await Disk.synced();
+            for (let i = chat.mem.count - 1; i >= 0; i--) {
+              const row = Memory.read(chat.mem, "main", i);
+              if (!row) throw Error("Account index unavailable.");
+              // The SHA-256 idempotency key survives a correction or forget.
+              // Comparing edited text could resurrect a hidden original.
+              if (row.act === key && row.kind === "note")
+                return { saved: true, duplicate: true };
+            }
+          }
+          const msg = Chat.push(chat, null, "note", memory, [], false, key, project);
           await Disk.synced();
           return { saved: true, id: msg.id, duplicate: false };
         });
@@ -404,6 +463,10 @@ export class Provider {
       if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error("Invalid session ID.");
       if (!path.isAbsolute(p.cwd)) throw Error("ACP requires an absolute project directory.");
       const session = new Session(id, p.cwd, this, p.mcpServers ?? [], p._meta?.uniiRemote === true, p._meta?.uniiHome, p._meta?.uniiMac, p._meta?.uniiClientTools === true);
+      if (session.remote && p._meta?.uniiHealth === true) {
+        session.probe = (picks, refresh) => this.operation(id, "health", { picks, refresh },
+          AbortSignal.any([session.abort.signal, AbortSignal.timeout(9500)]));
+      }
       // Sessions are transport handles only. Even a pre-upgrade session
       // resumes the account, never a path supplied by the client.
       if (Chat.cloud) {
@@ -414,6 +477,18 @@ export class Provider {
         }
       }
       if (this.sessions.has(id)) throw Error("Session already open.");
+      const resume = method === "session/resume" && p._meta?.uniiResume;
+      if (resume) {
+        for (const [key, move] of [["model","model"],["thought_level","effort"],["speed","speed"]] as const) {
+          const value = resume.settings?.[key];
+          if (typeof value !== "string") continue;
+          const item = Pick.options(session.pick, move, config.OFFER).find(([name]) => name === value);
+          if (!item) throw Error("The previous model configuration is unavailable. Select a model again.");
+          session.pick = item[1];
+        }
+        if (typeof resume.instructions === "string") session.instructions = resume.instructions;
+        if (typeof resume.runtime === "string") session.runtime = resume.runtime;
+      }
       this.sessions.set(id, session);
       setImmediate(() => session.update({ sessionUpdate: "available_commands_update", availableCommands: commands }));
       return setup(session);

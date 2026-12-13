@@ -235,6 +235,27 @@ function chat(): void {
   };
   $(".attach").onclick = () => file.click();
   $("#menu .out").onclick = signout;
+  $("#menu .controls").onclick = () => {
+    $("#menu").hidePopover();
+    controls("health");
+  };
+  for (const button of document.querySelectorAll<HTMLButtonElement>("#unii-controls [data-query]"))
+    button.onclick = () => controls(button.dataset.query!);
+  const action = $<HTMLSelectElement>("#control-action");
+  action.onchange = () => {
+    const input = $<HTMLInputElement>("#control-input");
+    input.placeholder = ({
+      "": "Command or help", recall: "Search a topic", "memory correct": "#12 New wording",
+      "memory supersede": "#12 #17", "recover resume": "Worker name or turn",
+    } as Record<string,string>)[action.value] ?? "Memory ID, e.g. #12";
+    input.focus();
+  };
+  $<HTMLFormElement>("#unii-controls form").onsubmit = ev => {
+    ev.preventDefault();
+    const input = $<HTMLInputElement>("#control-input");
+    const text = input.value.trim().replace(/^\/unii\s*/i, "");
+    if (text) { input.value = ""; controls((action.value + " " + text).trim()); }
+  };
   $(".mic").onclick = mic;
   file.onchange = () => {
     attach([...(file.files ?? [])]);
@@ -323,11 +344,37 @@ function pics(imgs: Blob[]): void {
   draw(true);
 }
 
+let controlRequest = 0;
+function controls(text: string) {
+  const sequence = ++controlRequest;
+  const panel = $("#unii-controls");
+  const result = $("#unii-controls .response");
+  if (!panel.matches(":popover-open")) panel.showPopover();
+  const action = $<HTMLSelectElement>("#control-action");
+  if (text === "memory" || text === "recover" || text === "usage" || text.startsWith("health")) {
+    action.value = text === "memory" ? "recall" : "";
+    $<HTMLInputElement>("#control-input").placeholder = action.value ? "Search a topic" : "Command or help";
+  }
+  for (const b of panel.querySelectorAll<HTMLButtonElement>("[data-query]")) {
+    const tab = text.split(" ")[0] === "recall" ? "memory" : text.split(" ")[0];
+    b.setAttribute("aria-pressed", String(tab === b.dataset.query!.split(" ")[0]));
+  }
+  result.textContent = v.up ? "Checking…" : "Waiting for the private connection…";
+  result.setAttribute("aria-busy","true");
+  View.link_send(v, { $: "harness", text }, answer => {
+    if (sequence !== controlRequest) return;
+    result.removeAttribute("aria-busy");
+    result.textContent = answer.error ?? answer.text ?? "Done.";
+    result.scrollTop = 0;
+  });
+}
+
 function act(a: View.Act): void {
   const said = a.$ === "Send" ? a.text.trim() : "";
   P.end = P.end || a.$ === "Send";
   P.rows = true;
   for (const msg of View.view_act(v, a)) {
+    if (msg.$ === "harness") { controls(msg.text); continue; }
     View.link_send(v, msg, a.$ === "Send" ? (out) => back(a, out) : undefined, said);
   }
   draw(a.$ === "Send");

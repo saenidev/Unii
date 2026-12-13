@@ -1,0 +1,27 @@
+// A last line of defence for persisted text and model-facing tool results.
+// Never rewrite the command or edit being approved and executed on a device.
+const mask = "[REDACTED]";
+const PEM = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g;
+const tokens = /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|tskey-|glpat-|sb_secret_|lin_api_|hf_|shpat_|whsec_|AGE-SECRET-KEY-|ya29\.|npm_|AIza|[rs]k_live_|[rs]k_test_|SG\.|eyJ)[\w+/.=-]{14,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gi;
+const header = /(\bbearer\s+|\bauthorization\s*:\s*basic\s+)[a-zA-Z0-9_./+=~-]{12,}/gi;
+const url = /(\b[a-z][a-z0-9+.-]{1,18}:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+const field = /(\b(?:[\w.-]+[_-])?(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|token|client[_ -]?secret|secret|password|passwd|private[_ -]?key|authorization|session[_-]?(?:cookie|token)|x-api-key)\b["']?[ \t]*[:=][ \t]*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s,;'"&}\]]+))/gi;
+const link = /((?:\/auth\?t=|[?&](?:signature|key|code|sig|access_token)=))[^\s'"&<>]{12,}/gi;
+const indicator = /private key|:\/\/|sk-|gh[pousr]_|github_pat_|xox[baprs]-|tskey-|glpat-|sb_secret_|lin_api_|hf_|shpat_|whsec_|AGE-SECRET-KEY-|ya29\.|npm_|AIza|[rs]k_(?:live|test)_|SG\.|eyJ|AKIA|ASIA|bearer|basic|api[_ -]?key|token|secret|passw|private[_-]key|authorization|cookie|\/auth\?t=|[?&](?:signature|key|code|sig)=/i;
+
+export function redact(value: string): string {
+  if (!indicator.test(value)) return value;
+  return value.replace(PEM, mask).replace(url, "$1" + mask + "@").replace(tokens, mask)
+    .replace(header, "$1" + mask).replace(link, "$1" + mask)
+    .replace(field, (whole, prefix, dbl, single, bare) => {
+      const word = dbl ?? single ?? bare;
+      if (word === mask || word.startsWith("[REDACTED") || /^(?:\$\{?[\w.]+\}?|process\.env\.[\w]+|null|true|false)$/i.test(word))
+        return whole;
+      if (bare && /^(?:basic|bearer)$/i.test(word)) return whole;
+      if (word.length < 6 && !/password|passwd|api[_-]?key/i.test(prefix)) return whole;
+      const quote = dbl != null ? '"' : single != null ? "'" : "";
+      return prefix + quote + mask + quote;
+    });
+}
+
+export const containsSecret = (s: string) => redact(s) !== s || /-----BEGIN [A-Z ]*PRIVATE KEY/i.test(s);

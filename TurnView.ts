@@ -20,7 +20,7 @@ export class TurnView {
       if (a === b && this.hidden.has(a)) return;
       // A precomputed summary may cover both finished and still-open work.
       // Only open mixed nodes, leaving the rest of the tree compact.
-      if (part.l > 0 && this.overlaps(a,b)) {
+      if (part.l > 0 && (this.overlaps(a,b) || mem.rules.affects(part))) {
         Memory.halves(part).forEach(visit);
         return;
       }
@@ -56,7 +56,8 @@ export class TurnView {
   }
 
   blocks(end = this.mem.count): Block[] {
-    const lines = [...this.prefix];
+    const lines = this.prefix.flatMap(line => this.mem.rules.affects(line.part)
+      ? this.mem.rules.expand(line.part).map(p => this.line(p)) : [line]);
     for (const i of this.own) if (i < end) lines.push(this.line({ l:0, i }));
     // Compress the oldest complete siblings first if pending leaves or
     // tool output pushed this view over budget. Never merge across a gap
@@ -69,6 +70,7 @@ export class TurnView {
       while (bytes > this.mem.view.high && stack.length > 1) {
         const a = stack[stack.length - 2], b = stack[stack.length - 1];
         if (a.part.l !== b.part.l || a.part.i % 2 || a.part.i + 1 !== b.part.i) break;
+        if (this.mem.rules.affects(a.part) || this.mem.rules.affects(b.part)) break;
         const parent = this.line({ l: a.part.l + 1, i: a.part.i / 2 });
         bytes += Memory.bytes(parent.text) - Memory.bytes(a.text) - Memory.bytes(b.text);
         stack.splice(-2, 2, parent);

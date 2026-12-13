@@ -64,7 +64,7 @@ type Cmd = [use: string, keys: string, text: string, run: (t: Term, arg: string)
 
 // this unii's version: each release ships one, a new one for every
 // change to Term.ts or what it imports
-const VERSION = "1.0.138";
+const VERSION = "1.0.139";
 
 const ARGS   = process.argv.slice(2);
 const LOGIN  = ARGS.includes("login");
@@ -163,6 +163,7 @@ function term_groups(v: View.View): [group: string, cmds: Cmd[]][] {
       ["",                  "Ctrl+C, Ctrl+D",          "clear; on an empty input, interrupt, quit",      term_clear],
       ["/goal <message>",   "",                        "send a message as the goal: at each turn's end, Unii asks itself if it is met, and goes on till it is", (t, a) => term_act(t, { $: "Send", text: "/goal " + a })],
       ["/halt",             "",                        "drop the goal; the turn running ends as it would", (t) => term_act(t, { $: "Send", text: "/halt" })],
+      ["/unii [command]",   "",                        "see Unii controls and manage shared memory", (t, a) => { term_act(t, { $: "Send", text: "/unii " + a }); }],
       ["/image <path>",     "",                        "attach an image to the next message",            term_image],
       ["/open #id",         "",                        "open block #id, as it shows, and keep it open",  (t, a) => term_block(t, a, true)],
       ["/close #id",        "",                        "close block #id and keep it closed",             (t, a) => term_block(t, a, false)],
@@ -265,6 +266,7 @@ async function term_lost(t: Term, up: boolean): Promise<boolean> {
 function term_send(t: Term, msg: View.Client, sent?: View.Sent): void {
   const said = sent === undefined ? "" : sent.text.trim();
   View.link_send(t.v, msg, (a) => {
+    if (msg.$ === "harness" && a.text) term_note(t, a.text);
     if (a.error !== undefined) {
       term_note(t, term_refusal(a));
     }

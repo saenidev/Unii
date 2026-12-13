@@ -4,6 +4,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { Memory } from "./Memory.ts";
+import { replacePrivate, resumeTask } from "./Recovery.ts";
+import { Disk } from "./Disk.ts";
+import { redact } from "./Privacy.ts";
 import { type Pick, EFFORTS } from "./Pick.ts";
 import { spec, STR } from "./Machine.ts";
 import type { HostTools } from "./Mcp.ts";
@@ -71,7 +74,7 @@ const instruction =
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
 // task_cancel disposes the parent's completion wake. No later turn is
 // guaranteed, even while the child is still acknowledging the interrupt.
-const pending = (w: Worker) => w.status !== "cancel_requested" && !terminal.has(w.status);
+const pending = (w: Worker) => !!w.task && w.status !== "cancel_requested" && !terminal.has(w.status);
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 type Worker = {
   name: string;
@@ -85,6 +88,11 @@ type Worker = {
   reports: string[];
   request: string;
   earlier?: string[];
+  // Persist the idempotency key before sending and any unacknowledged
+  // result before publishing it to the account. Old handles stay readable.
+  dispatch?: { tool: "delegate_task" | "t3_thread_send"; args: Record<string, any> };
+  wakes?: string[];
+  outbox?: { id: string; text: string }[];
 };
 type Catalog = {
   parentThreadId: string;
@@ -158,9 +166,7 @@ export class T3Workers {
 
   private save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = this.file + ".new";
-    fs.writeFileSync(tmp, JSON.stringify(this.workers), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    replacePrivate(this.file, this.workers);
   }
 
   private record(worker: Worker, kind: "note" | "user" | "unii", text: string) {
@@ -174,7 +180,9 @@ export class T3Workers {
   }
 
   private line(w: Worker) {
-    return [w.name, w.link, w.model, w.isolation, w.status === "cancel_requested" ? "stop requested" : w.status]
+    const state = w.dispatch ? "delivery uncertain · /unii recover retry " + w.name :
+      w.status === "cancel_requested" ? "stop requested" : w.status;
+    return [w.name, w.link, w.model, w.isolation, state]
       .filter(Boolean)
       .join(" · ");
   }
@@ -303,64 +311,120 @@ export class T3Workers {
       jobs.map(async ({ req, target, isolation, request }) => {
         const old = this.workers.find((w) => w.request === request);
         if (old) return this.line(old);
-        const result = await this.rpc<Result>(
-          "delegate_task",
-          {
-            task: instruction + "\n\n" + req.task,
-            title: req.title || req.task.split("\n")[0].slice(0, 90),
-            role: req.role ?? "general",
-            isolation,
-            mode: "async",
-            target,
-            clientRequestId: request,
-          },
-          signal,
-        );
-        if (!result.taskId || !result.childThreadId) throw Error("T3 did not return a native child handle.");
         const worker: Worker = {
-          name: Memory.agent_new(this.mem),
-          model: result.executedModel ?? target.model,
-          provider: target.providerInstanceId,
-          thread: result.childThreadId,
-          link: result.link ?? "",
-          isolation,
-          request,
-          task: result.taskId,
-          status: result.status,
-          reports: [],
+          name: Memory.agent_new(this.mem), model: target.model, provider: target.providerInstanceId,
+          thread: "", link: "", isolation, request, task: "", status: "unconfirmed", reports: [],
+          dispatch: { tool: "delegate_task", args: {
+            task: instruction + "\n\n" + redact(req.task), title: redact(req.title || req.task.split("\n")[0].slice(0,90)),
+            role: req.role ?? "general", isolation, mode: "async", target, clientRequestId: request,
+          } },
         };
         this.workers.push(worker);
         this.save();
-        this.record(worker, "note", this.line(worker));
-        this.record(worker, "user", req.task);
-        if (terminal.has(result.status)) this.finish(worker, result);
-        return (
-          this.line(worker) + (result.summary ? "\n" + result.summary : "") + (result.next ? "\n" + result.next : "")
-        );
+        return this.dispatch(worker, signal);
       }),
     );
     const lines = results.map((r) => (r.status === "fulfilled" ? r.value : "Failed: " + errorText(r.reason)));
     return { text: lines.join("\n"), fail: results.every((r) => r.status === "rejected") };
   }
 
+  private sending = new Set<string>();
+
+  private async dispatch(w: Worker, signal: AbortSignal): Promise<string> {
+    const d = w.dispatch;
+    if (!d || this.sending.has(w.name)) throw Error("No unconfirmed request ready for retry.");
+    this.sending.add(w.name);
+    try {
+      if (d.tool === "delegate_task") {
+        const result = await this.rpc<Result>(d.tool, d.args, signal);
+        if (!result.taskId || !result.childThreadId) throw Error("No confirmed child handle.");
+        w.model = result.executedModel ?? w.model;
+        w.thread = result.childThreadId;
+        w.link = result.link ?? "";
+        w.task = result.taskId;
+        w.status = result.status;
+        delete w.dispatch;
+        this.save();
+        this.record(w, "note", this.line(w));
+        this.record(w, "user", d.args.task.slice(instruction.length + 2));
+        if (terminal.has(result.status)) this.finish(w, result);
+        return this.line(w) + (result.summary ? "\n" + redact(result.summary) : "") + (result.next ? "\n" + result.next : "");
+      }
+      const r = await this.rpc<{ taskId?: string; threadId: string; status: string; delivery: string }>(d.tool, d.args, signal);
+      if (r.threadId !== w.thread || !r.delivery) throw Error("T3 did not confirm delivery.");
+      if (r.taskId && r.taskId !== w.task) {
+        if (pending(w)) (w.earlier ??= []).push(w.task);
+        w.task = r.taskId;
+      }
+      w.status = r.status;
+      delete w.dispatch;
+      this.save();
+      this.record(w, "user", d.args.message);
+      return this.line(w) + " · " + r.delivery;
+    } catch (error) {
+      if (/Declined by T3 Code/.test(errorText(error))) {
+        delete w.dispatch;
+        if (!w.task) this.workers = this.workers.filter(x => x !== w);
+        this.save();
+      }
+      throw error;
+    } finally { this.sending.delete(w.name); }
+  }
+
   async tell(name: string, message: string, signal: AbortSignal, key: string) {
     await this.capabilities(signal);
     const w = this.get(name);
     if (!message?.trim()) throw Error("A follow-up message is required.");
-    const r = await this.rpc<{ taskId?: string; threadId: string; status: string; delivery: string }>(
-      "t3_thread_send",
-      { threadId: w.thread, message, mode: "auto", clientRequestId: "unii-" + hash(key) },
-      signal,
-    );
-    if (r.threadId !== w.thread || !r.delivery) throw Error("T3 did not confirm delivery.");
-    if (r.taskId && r.taskId !== w.task) {
-      if (pending(w)) (w.earlier ??= []).push(w.task);
-      w.task = r.taskId;
-    }
-    w.status = r.status;
-    this.record(w, "user", message);
+    if (w.dispatch || !w.thread) throw Error("Check /unii recover before sending another assignment.");
+    w.dispatch = { tool: "t3_thread_send", args: {
+      threadId: w.thread, message: redact(message), mode:"auto", clientRequestId:"unii-" + hash(key),
+    } };
     this.save();
-    return this.line(w) + " · " + r.delivery;
+    return this.dispatch(w, signal);
+  }
+
+  async recover(action: string, name: string, signal: AbortSignal) {
+    await this.capabilities(signal);
+    if (action === "retry") {
+      const w = this.get(name);
+      return this.dispatch(w, signal);
+    }
+    if (action === "resume") {
+      const w = this.get(name);
+      if (!["interrupted","failed"].includes(w.status)) throw Error("Only an interrupted or failed worker can resume.");
+      return this.tell(name, resumeTask, signal, "recover:" + w.task);
+    }
+    if (action) throw Error("Use /unii recover, /unii recover resume <name> or /unii recover retry <name>.");
+    // Read only previously received terminal notifications. Never poll an
+    // active task or create a replacement just because a link was lost.
+    for (const worker of this.workers) {
+      for (const id of [...(worker.wakes ?? [])]) {
+        if (!worker.reports.includes(id)) await this.confirm(worker, id, signal);
+      }
+    }
+    return (await this.list(signal)) + "\nUse /unii recover resume <name> for a failed or interrupted worker.";
+  }
+
+  private async confirm(worker: Worker, id: string, signal: AbortSignal) {
+    const result = await this.rpc<Result>("task_status", { taskId: id }, signal);
+    if (result.taskId !== id || result.childThreadId !== worker.thread || !terminal.has(result.status)) {
+      worker.wakes = worker.wakes?.filter(x => x !== id);
+      this.save();
+      return false;
+    }
+    this.finish(worker, result);
+    return true;
+  }
+
+  async deliver(publish: (key: string, text: string) => void) {
+    for (const w of this.workers) {
+      for (const delivery of [...(w.outbox ?? [])]) {
+        publish("worker:" + hash(path.basename(this.file) + ":" + delivery.id), delivery.text);
+        await Disk.synced();
+        w.outbox = w.outbox?.filter(item => item.id !== delivery.id);
+        this.save();
+      }
+    }
   }
 
   async cancel(name: string, signal: AbortSignal) {
@@ -387,9 +451,12 @@ export class T3Workers {
     if (r.taskId === w.task) w.status = r.status;
     const report =
       "[" + w.name + "] " + r.status + (w.link ? " " + w.link : "") + "\n" + (r.summary || "No final text.");
-    this.record(w, "unii", report);
+    w.wakes = w.wakes?.filter(id => id !== r.taskId);
+    const clean = redact(report);
+    (w.outbox ??= []).push({ id: r.taskId, text: clean });
     this.save();
-    return report;
+    this.record(w, "unii", clean);
+    return clean;
   }
 
   // T3 wakes the parent with one or more terminal events. Never poll.
@@ -398,7 +465,7 @@ export class T3Workers {
   async completion(message: string, signal: AbortSignal) {
     if (!/^Delegated task \S+.*? \[(completed|failed|interrupted|cancelled)\](?:[.:]|$)/m.test(message)) return null;
     await this.capabilities(signal);
-    const ready: { worker: Worker; result: Result }[] = [];
+    const ready: { worker: Worker; id: string }[] = [];
     let matched = false;
     for (const match of message.matchAll(
       /^Delegated task (\S+).*? \[(completed|failed|interrupted|cancelled)\](?:[.:]|$)/gm,
@@ -406,19 +473,18 @@ export class T3Workers {
       const id = match[1];
       const worker = this.workers.find((w) => w.task === id || w.reports.includes(id) || w.earlier?.includes(id));
       if (!worker) continue;
-      if (worker.reports.includes(id) || ready.some((item) => item.result.taskId === id)) {
+      if (worker.reports.includes(id) || ready.some((item) => item.id === id)) {
         matched = true;
         continue;
       }
-      const result = await this.rpc<Result>("task_status", { taskId: id }, signal);
-      if (result.taskId !== id || result.childThreadId !== worker.thread || !terminal.has(result.status)) continue;
-      ready.push({ worker, result });
-      matched = true;
+      if (!(worker.wakes ??= []).includes(id)) worker.wakes.push(id);
+      ready.push({ worker, id });
     }
-    // Fetch the full batch before recording any of it. A failed lookup can
-    // then be retried without suppressing a sibling's undelivered report.
-    if (!matched) return null;
-    return ready.flatMap(({ worker, result }) => this.finish(worker, result) ?? []);
+    if (ready.length) this.save();
+    for (const item of ready) {
+      if (await this.confirm(item.worker, item.id, signal)) matched = true;
+    }
+    return matched ? this.workers.flatMap(w => w.outbox ?? []) : null;
   }
 
   async tool(name: string, args: any, signal: AbortSignal, key: string): Promise<Out> {

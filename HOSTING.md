@@ -55,6 +55,8 @@ are separate. The wiki remains an independent store of reviewed documents.
 | `uniichat_brief` | The top matches for a topic in reverse arrival order |
 | `uniichat_zoom` | Read an original by ID or open a multi-message block into its two children |
 | `uniichat_note` | Append a durable note through the host, enabled only with `--write` |
+| `uniichat_memories` | List memory controls by ID without exposing hidden text |
+| `uniichat_manage` | Apply a reversible memory edit through the account host with `--write` |
 
 The memory server runs over stdio. No additional network port or public
 OAuth endpoint is involved. It reads the account log indexes directly
@@ -80,8 +82,15 @@ needs SSH authentication. Test availability with `uniichat_status`.
 
 Every memory call goes to the VPS. The relay never serves a stored answer
 or falls back to the Mac rollback copy. When the link drops, the next
-request can reconnect. If a note loses its acknowledgement, retry with
-the same text so the host can deduplicate it.
+request can reconnect. An interrupted read can retry once. A write never
+replays automatically. If a note loses its acknowledgement, retry with
+the same text and project so the host can deduplicate it. For an edit,
+inspect `uniichat_memories` before retrying.
+
+The optional `project` argument on `uniichat_note`, `uniichat_find` and
+`uniichat_brief` takes a workspace root. This biases ranking and keeps
+other projects searchable. See [the harness guide](HARNESS.md) for
+memory controls, recovery, data handling and encrypted backups.
 
 For a separate connection or custom remote account, the original direct
 SSH command remains available. Substitute the VPS user's binary path.

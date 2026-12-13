@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseArgs, parseEnv } from "node:util";
+import { parseArgs } from "node:util";
 import { createInterface } from "node:readline";
 import { accountSocket } from "./Note.ts";
 
@@ -47,6 +47,7 @@ async function runHost() {
   process.env.PATH = [path.join(os.homedir(), ".local/share/uniichat/runtime/node_modules/.bin"), "/opt/homebrew/bin", path.join(os.homedir(), ".local/bin"), "/usr/local/bin", process.env.PATH].join(":");
   Object.assign(process.env, {
     UNII_DIR: home, UNII_SITE: site, UNII_NO_TELEMETRY: "1", UNII_LOCAL_VOICE: process.env.UNII_LOCAL_VOICE ?? (mac ? "1" : "0"), UNII_COMPUTER_HOME: home,
+    UNII_PREFLIGHT: process.env.UNII_PREFLIGHT ?? "1",
     UNII_VENDORS: process.env.UNII_VENDORS ?? "codex,claude-api,antigravity",
     UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,agy-opus-5.5",
     UNII_PICK: process.env.UNII_PICK ?? "codex:gpt-6.3-astra:medium:slow",
@@ -55,19 +56,9 @@ async function runHost() {
   // The registered provider never forwards ambient service credentials.
   for (const key of ["OPENAI_API_KEY","ANTHROPIC_API_KEY","APNS_KEY","RESEND_API_KEY","UNII_AFTER","UNII_WORKER"]) delete process.env[key];
   const { serve } = await import("./Server.ts");
-  const { Anthropic } = await import("./Anthropic.ts");
-  const { KEYS } = await import("./Config.ts");
   const { Provider } = await import("./Acp.ts");
-  const hub = Bun.file(path.join(os.homedir(), ".cli-proxy-api/hub-keys.env"));
-  if (await hub.exists()) {
-    const { HUB_URL, HUB_API_KEY } = parseEnv(await hub.text());
-    if (HUB_URL !== "http://127.0.0.1:8317" || !HUB_API_KEY) throw Error("Check the Claude proxy configuration.");
-    Anthropic.wire.url = HUB_URL + "/v1/messages";
-    Anthropic.wire.count = async () => null;
-    KEYS.anthropic = HUB_API_KEY;
-  } else {
-    throw Error("No Claude proxy found. Set up the local Claude hub before starting the T3 profile.");
-  }
+  const { configureClaude } = await import("./LocalClaude.ts");
+  await configureClaude();
   await serve(port, null);
   const server = net.createServer(stream => {
     const api = new Provider(msg => {
@@ -115,7 +106,7 @@ if (values.remote) {
   await remote(values.remote);
 } else if (values.bridge) {
   const conn = await connect();
-  if (!conn) throw Error("Managed Unii account unavailable.");
+  if (!conn) process.exit(75); // The launcher reconnects after a host restart.
   conn.on("close", () => process.exit(0));
   conn.pipe(process.stdout, { end: false });
   process.stdin.pipe(conn);
@@ -144,30 +135,37 @@ if (values.remote) {
     console.log(line);
   }
 } else {
-  const conn = await ensure();
-  process.env.UNII_COMPUTER_HOME = home;
-  const jobs = new Map<string, AbortController>();
-  conn.on("close", () => process.exit(0));
-  const responses = createInterface({ input: conn, crlfDelay: Infinity });
-  responses.on("line", async line => {
-    const msg = JSON.parse(line);
-    if (msg.local === "cancel") return jobs.get(msg.id)?.abort();
-    if (msg.local !== "desktop") {
-      process.stdout.write(line + "\n");
-      return;
-    }
-    const ctrl = new AbortController();
-    jobs.set(msg.id, ctrl);
-    let out;
-    try {
-      const { Computer } = await import("./Computer.ts");
-      out = msg.input.action === "permissions" ?
-        { text: (await Computer.hands("permissions", {})).text, fail: false } :
-        await Computer.act(msg.input, ctrl.signal);
-    } catch (e) {
-      out = { text: String(e), fail: true };
-    } finally { jobs.delete(msg.id); }
-    if (conn.writable) conn.write(JSON.stringify({ local: "result", id: msg.id, out }) + "\n");
+  const { serveStdio } = await import("./Continuity.ts");
+  serveStdio(async (receive, lost) => {
+    const conn = await ensure();
+    process.env.UNII_COMPUTER_HOME = home;
+    const jobs = new Map<string, AbortController>();
+    conn.on("error", lost);
+    conn.once("close", lost);
+    const responses = createInterface({ input: conn, crlfDelay: Infinity });
+    responses.on("line", async line => {
+      const msg = JSON.parse(line);
+      if (msg.local === "cancel") return jobs.get(msg.id)?.abort();
+      if (msg.local !== "desktop") {
+        receive(msg);
+        return;
+      }
+      const ctrl = new AbortController();
+      jobs.set(msg.id, ctrl);
+      let out;
+      try {
+        const { Computer } = await import("./Computer.ts");
+        out = msg.input.action === "permissions" ?
+          { text: (await Computer.hands("permissions", {})).text, fail: false } :
+          await Computer.act(msg.input, ctrl.signal);
+      } catch (e) {
+        out = { text: String(e), fail: true };
+      } finally { jobs.delete(msg.id); }
+      if (conn.writable) conn.write(JSON.stringify({ local: "result", id: msg.id, out }) + "\n");
+    });
+    return {
+      send(msg) { if (!conn.writable) throw Error("Disconnected"); conn.write(JSON.stringify(msg) + "\n"); },
+      close() { for (const job of jobs.values()) job.abort(); conn.destroy(); },
+    };
   });
-  process.stdin.pipe(conn);
 }

@@ -22,12 +22,12 @@ type Shell = { stdin: FileSink; out: ReadableStreamDefaultReader<Uint8Array>; go
 // Globals
 // =======
 
-// the files written since the flush running began, the asks waiting on
-// them, the flushes running (null: none), the shell that flushes (null:
-// none started, or it ended)
+// A write joins the next batch. A sync waits for the exact batch covering
+// its files, even if another flush is in progress. Failed files stay dirty.
 const DIRTY = new Set<string>();
-let WAITS: Array<() => void> = [];
 let RUN: Promise<void> | null = null;
+let QUEUED = false;
+let failedAt: number | undefined;
 let SHELL: Shell | null = null;
 
 // Disk
@@ -49,26 +49,34 @@ export namespace Disk {
     return Disk.synced();
   }
 
-  // answers once all written so far is flushed
-  export function synced(): Promise<void> {
-    if (DIRTY.size === 0) {
-      return RUN ?? Promise.resolve();
-    }
-    const done = new Promise<void>((ok) => WAITS.push(ok));
-    RUN ??= Disk.run();
-    return done;
+  export function health() {
+    return { failedAt, dirty: DIRTY.size, syncing: !!RUN };
   }
 
-  export async function run(): Promise<void> {
-    while (DIRTY.size > 0) {
+  export function synced(): Promise<void> {
+    if (!DIRTY.size || QUEUED) return RUN ?? Promise.resolve();
+    QUEUED = true;
+    const previous = RUN ?? Promise.resolve();
+    const batch = previous.then(async () => {
+      QUEUED = false;
       const files = [...DIRTY];
-      const waits = WAITS;
       DIRTY.clear();
-      WAITS = [];
-      await Disk.flush(files).catch((err: Error) => console.error("disk: a flush failed: " + err.message));
-      waits.forEach((ok) => ok());
-    }
-    RUN = null;
+      try {
+        await Disk.flush(files);
+        failedAt = undefined;
+      } catch {
+        for (const file of files) DIRTY.add(file);
+        if (!failedAt) console.error("disk: a flush failed, durability unconfirmed");
+        failedAt = Date.now();
+        throw Error("Storage sync failed. The write may have occurred. Retry with the same request.");
+      }
+    }, error => { QUEUED = false; throw error; });
+    RUN = batch;
+    // Internal write notifications can be fire-and-forget. Observe their
+    // rejection without swallowing it for the callers awaiting this batch.
+    const clear = () => { if (RUN === batch) RUN = null; };
+    void batch.then(clear, clear);
+    return batch;
   }
 
   export async function flush(files: string[]): Promise<void> {
@@ -77,8 +85,13 @@ export namespace Disk {
       return;
     }
     const shell = (SHELL ??= Disk.shell());
-    shell.stdin.write("\n");
-    shell.stdin.flush();
+    try {
+      shell.stdin.write("\n");
+      await shell.stdin.flush();
+    } catch (error) {
+      SHELL = null;
+      throw error;
+    }
     while (!shell.got.includes("\n")) {
       const got = await shell.out.read();
       // the shell ended (a stop's signal): each file by itself

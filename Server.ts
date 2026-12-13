@@ -38,6 +38,12 @@ import type { Wallet } from "./Billing.ts";
 import { clip_pages } from "./Clip.ts";
 import { Cloud, type Account, type User } from "./Cloud.ts";
 import { Disk } from "./Disk.ts";
+import { redact } from "./Privacy.ts";
+import { focusBlock } from "./MemoryFocus.ts";
+import { recordUsage } from "./Usage.ts";
+import { preflight } from "./Providers.ts";
+import { checkpoint } from "./Recovery.ts";
+import type { Edit } from "./MemoryRules.ts";
 import { TurnView } from "./TurnView.ts";
 import { Mail } from "./Mail.ts";
 import * as Import from "./Import.ts";
@@ -126,6 +132,7 @@ type Chat = {
   observe?: (event: Out) => void;
   // Runtime instructions belong to the current T3 view, never the memory tree.
   clientContext?: string;
+  project?: string;
 };
 
 // a chat as it moves to another process (Chat.move): its user (an id:
@@ -325,6 +332,7 @@ export namespace Chat {
   }
 
   export function saveSettings(chat: Chat, goal = Chat.goal(chat)): void {
+    if (goal) goal = redact(goal);
     const turn = chat.tools.turn;
     if (turn) chat.mem.threads[turn.session] = { pick: chat.pick, goal };
     else {
@@ -393,7 +401,8 @@ export namespace Chat {
   // own (web search brings code execution), sent its whole input again
   export function share(chat: Chat): Share {
     const system = Tools.system(MASTER);
-    return { ...Pick.ask(chat.pick), system, searches: 0, server: "", clientModel: chat.tools.clientModel };
+    return { ...Pick.ask(chat.pick), system, searches: 0, server: "", clientModel: chat.tools.clientModel,
+      meter: row => recordUsage(chat.mem.dir, row) };
   }
 
   // at rest (nothing runs): pays, and lets go of a chat nobody views;
@@ -442,6 +451,7 @@ export namespace Chat {
   // a message (its body: its images, sizes given, then its text), logged
   // and taken
   export async function say(chat: Chat, id: string, sizes: number[], body: Body): Promise<Answer> {
+    await preflight(chat.pick);
     const images: string[] = [];
     let at = 0;
     for (const size of sizes) {
@@ -532,9 +542,10 @@ export namespace Chat {
       pay?.end(null);
       return { error: got.message };
     }
-    Chat.mark(chat, id, { ans: { text: got.text } });
+    const text = redact(got.text);
+    Chat.mark(chat, id, { ans: { text } });
     pay?.end({ run: VOICE, use: { ...Price.usage("slow"), seconds: got.seconds } });
-    return { text: got.text };
+    return { text };
   }
 
   // a message logged: to the running call if whole beside its view, else
@@ -610,6 +621,7 @@ export namespace Chat {
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const bill = mem.pay?.("chat", String(msgs[0].id));
     const blocks = [...view, Tools.devices(chat.tools), Tools.at_work(chat.tools),
+      ...focusBlock(mem, text, { project: chat.project, thread: viewForTurn?.session, before: from, visible: viewForTurn?.visible }),
       ...(chat.clientContext ? [{ text: chat.clientContext + "\n\n", mark: false }] : []),
       { text: HEAD + text, mark: true }];
     const ask = { ...Chat.share(chat), searches: SEARCHES, server, blocks, imgs, bill };
@@ -688,13 +700,14 @@ export namespace Chat {
   }
 
   // to the chat (in pages), or an agent's log; each told to every view
-  export function push(chat: Chat, agent: Agent | null, kind: Kind, text: string, images: string[] = [], more = false, act?: string): Msg {
+  export function push(chat: Chat, agent: Agent | null, kind: Kind, text: string, images: string[] = [], more = false, act?: string, project = chat.project): Msg {
+    text = redact(text);
     if (agent !== null) {
       const id = Memory.agent_push(chat.mem, agent.name, kind, text, chat.tools.turn?.session);
       Chat.all(chat, { $: "entry", agent: agent.name, id, kind, text });
       return { id, end: id + 1 };
     }
-    const roots = Memory.push(chat.mem, [{ kind, text, images, more, act, thread: chat.tools.turn?.session }]);
+    const roots = Memory.push(chat.mem, [{ kind, text, images, more, act, thread: chat.tools.turn?.session, project }]);
     for (const { i, kind, text, date, images } of roots) {
       chat.tools.turn?.own.add(i);
       Chat.all(chat, { $: "entry", id: i, kind, text, date, images });
@@ -1025,15 +1038,15 @@ export namespace Chat {
     }
   }
 
-  // the work a restart cut goes on, told so: each agent, and Unii's turn
-  // by a note (none for a chat ended meanwhile)
+  // A restart may have interrupted an external action just after it ran.
+  // Preserve each unfinished assignment without replaying a side effect.
   export async function resume(chat: Chat, work: string[]): Promise<void> {
     if (work.length === 0 || Chat.chats.get(chat.acct.user) !== chat) {
       return;
     }
-    const text = "The server restarted, cutting " + work.join(", ") + "; nothing was lost: go on.";
-    const msg = Chat.push(chat, null, "note", text);
-    await Promise.all(work.map((w) => (w === TURN ? Chat.take(chat, msg) : Tools.tell(chat.tools, w, text))));
+    for (const w of work) checkpoint(chat.mem.dir, w === TURN ? "turn" : w, undefined, "interrupted");
+    Chat.note(chat, "Server restarted during " + work.join(", ") + ". Open /unii recover to review unfinished work.");
+    await Disk.synced();
   }
 
   // Moving
@@ -1122,6 +1135,23 @@ export namespace Chat {
 
   export function send(sock: Sock, msg: object): void {
     sock.send(JSON.stringify(msg));
+  }
+
+  export async function manage(chat: Chat, edit: Edit) {
+    const root = chat.parent ?? chat;
+    const result = await Memory.manage(root.mem, edit);
+    for (const sock of root.socks) {
+      const changed: Part[] = [];
+      for (const ref of sock.data.seen) {
+        const [id, n] = ref.split("+").map(Number);
+        if (id <= edit.id && edit.id < id + n) {
+          changed.push([id, n]);
+          sock.data.seen.delete(ref);
+        }
+      }
+      Chat.teach(root, sock, changed);
+    }
+    return result;
   }
 
   export function state(chat: Chat): Out {
@@ -1244,15 +1274,12 @@ export namespace Chat {
   // Chat.act does it, answered once on disk
   export function apply(chat: Chat, msg: any, device: string): Promise<Answer> {
     const id = String(msg.id);
-    const was = chat.acts.get(id) ?? (Cloud.act_get(chat.acct, id) as Answer | null);
-    if (was !== null) {
-      return Promise.resolve(was);
-    }
-    const run = Chat.act(chat, id, msg, device).catch(Chat.fail).then(async (out) => {
-      await Disk.synced();
-      chat.acts.delete(id);
-      return out;
-    });
+    const active = chat.acts.get(id);
+    if (active) return active;
+    const was = Cloud.act_get(chat.acct, id) as Answer | null;
+    const run = (was === null ? Chat.act(chat, id, msg, device) : Promise.resolve(was))
+      .then(async out => { await Disk.synced(); return out; })
+      .catch(Chat.fail).finally(() => chat.acts.delete(id));
     chat.acts.set(id, run);
     return run;
   }
@@ -1270,6 +1297,16 @@ export namespace Chat {
       return Chat.post(chat, id, msg);
     }
     switch (msg.$) {
+      case "harness": {
+        if (typeof msg.text !== "string" || msg.text.length > 2100) throw Error("Invalid command.");
+        const [name] = msg.text.trim().split(/\s+/);
+        const { harness } = await import("./Harness.ts");
+        if (/^recover\s+resume\b/.test(msg.text.trim())) {
+          Chat.mark(chat, id, { ans: { text: "Recovery was requested. Check /unii recover for its state." } });
+          await Disk.synced();
+        }
+        return { text: await harness(chat, name, msg.text.trim().slice(name.length).trim()) };
+      }
       case "stop": {
         const name = msg.name === undefined ? null : String(msg.name);
         const what = Chat.running(chat).filter((w) => name === null || w === name);
@@ -1289,7 +1326,7 @@ export namespace Chat {
         return {};
       }
       case "goal": {
-        const goal = msg.text === null ? null : String(msg.text);
+        const goal = msg.text === null ? null : redact(String(msg.text));
         if (workspaceActive(chat) && goal !== null) return { error: "Wait for the active T3 turn to finish.", status: 409 };
         if (goal === chat.mem.goal) {
           return {};
@@ -2254,6 +2291,7 @@ export namespace Main {
 // run: the command that starts this server again, to start a worker
 // (null: the server is one process: no workers, or `unii serve`)
 export async function serve(port: number, run: string[] | null): Promise<void> {
+  process.env.UNII_PREFLIGHT ??= "1";
   const worker = process.env.UNII_WORKER;
   Main.count = run === null ? 1 : config.WORKERS;
   Main.index = Number(worker ?? 0);

@@ -9,8 +9,10 @@ import { Pick } from "./Pick.ts";
 import * as config from "./Config.ts";
 import * as Import from "./Import.ts";
 import { voice } from "./Voice.ts";
+import { harness, help as harnessHelp, resumeTurn } from "./Harness.ts";
 
 const help = [
+  harnessHelp,
   "Use /unii followed by one of these commands.",
   "**status · account · web · devices · mcp** — account, active work, browser, devices or T3 connections",
   "**history [count] · tree · fold · open #id[+n] · close #id[+n] · date #id** — inspect the shared chat",
@@ -22,6 +24,11 @@ const help = [
   "**computer on|off** — allow Mac screen requests in this session. Screen actions still use the T3 permission channel.",
 ].join("\n\n");
 export const commands = [
+  { name: "unii-recover", description: "Recover assignments or completed worker reports", input:{hint:"[resume|retry <name>]"} },
+  { name: "unii-health", description: "Check model availability and subscription limits", input:{hint:"[refresh]"} },
+  { name: "unii-usage", description: "See model, quota and compression usage", input:{hint:"[1d|7d|30d]"} },
+  { name: "unii-memory", description: "List or edit shared memories", input: {hint: "[pin|unpin|correct|forget|restore|supersede] #id"} },
+  { name: "unii-recall", description: "Find relevant memories for this project", input: {hint:"topic"} },
   { name: "unii-spawn", description: "Launch a native T3 worker", input: {hint: "[--model label] [--effort level] [--worktree] task"} },
   { name: "unii-agents", description: "List this thread's T3 workers and links" },
   { name: "unii-tell", description: "Send a follow-up to a T3 worker", input: {hint:"name message"} },
@@ -140,6 +147,13 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
   const mem = chat.mem;
   const root = chat.parent ?? chat;
   switch (name) {
+    case "recover":
+      if (arg === "resume turn") return resumeTurn(chat, s);
+      return say(pretty(await harness(chat, name, arg, s)));
+    case "health":
+    case "usage":
+    case "memory":
+    case "recall": return say(pretty(await harness(chat, name, arg, s)));
     case "help": return say(help);
     case "status":
     case "account": return say("**Unii** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +

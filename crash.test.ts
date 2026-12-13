@@ -33,6 +33,7 @@ test("a worker outlives a failure no one owned", async () => {
 test("an agent whose run throws still reports", async () => {
   let told = "";
   const tools: any = {
+    mem: { dir: process.env.UNII_DIR, done: false },
     hooks: {
       change: () => {
         throw new Error("boom");
@@ -46,6 +47,8 @@ test("an agent whose run throws still reports", async () => {
   await Tools.run(tools, agent, call);
   expect(agent.call).toBeNull();
   expect(told).toContain("failed: boom");
+  const { checkpoints } = await import("./Recovery.ts");
+  expect(checkpoints(tools.mem.dir)).toMatchObject([{name:"Probe",state:"failed"}]);
 });
 
 test("a request cut short is billed what it streamed", () => {

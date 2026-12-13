@@ -29,6 +29,7 @@ import { stream_lines } from "./Clip.ts";
 import { Machine } from "./Machine.ts";
 import type { Pick } from "./Pick.ts";
 import type { Usage } from "./Price.ts";
+import type { RecordUsage, Totals } from "./Usage.ts";
 
 // Types
 // =====
@@ -89,7 +90,10 @@ export type Ask = Pick & {
   imgs?     : Img[];
   searches  : number;
   server    : string;
-  clientModel?: (ask: Ask, on: (event: Event) => void, signal: AbortSignal) => Promise<string>;
+  clientModel?: (ask: Ask, on: (event: Event) => void, signal: AbortSignal) => Promise<string | { text: string; usage?: Totals }>;
+  meter?: (sample: RecordUsage) => void;
+  service?: Served;
+  sourceBytes?: number;
   bill?     : Bill;
   patient?  : boolean;
   yields?   : string;

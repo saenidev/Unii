@@ -51,6 +51,8 @@
 
 import * as fs from "node:fs";
 import { Log, DAY, SLOT, type Stream } from "./MemoryLog.ts";
+import { redact } from "./Privacy.ts";
+import { MemoryRules, type Edit } from "./MemoryRules.ts";
 export type { LogReader } from "./MemoryLog.ts";
 import { AskAI, type Ask, type Bill, type Block, type Call, type Img, type Kind, type Pay, type Say, type Served } from "./AskAI.ts";
 import { clip_page, clip_pages } from "./Clip.ts";
@@ -69,7 +71,7 @@ import { image_kind } from "./View.ts";
 type Root = Msg & { i: number; size: number; date: string };
 
 // a message to log: a Root but its index and size; no date: now
-export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; act?: string; thread?: string };
+export type Msg = { kind: Kind; text: string; date?: string; images?: string[]; imported?: boolean; line?: string; more?: boolean; act?: string; thread?: string; project?: string };
 
 // node (l,i), as a line of a view
 type Part = { l: number; i: number };
@@ -111,6 +113,7 @@ type Saved = Kept & { threads?: ThreadSettings; seen?: Kept; main: End; tree: En
 // compactions share with the chat's turns; pay: what pays them (none:
 // free); made, acted: told of each node built, of each act indexed
 export type Memory = {
+  rules  : MemoryRules;
   dir    : string;
   fds    : Map<string, number>;
   count  : number;
@@ -191,6 +194,7 @@ export namespace Memory {
 
   export function load(dir: string, share: Memory["share"], acted: Memory["acted"] = () => {}): Memory {
     const mem: Memory = {
+      rules: new MemoryRules(dir),
       dir, fds: new Map(), count: 0, open: 0, pick: null, goal: null, threads: {}, work: [], nodes: new Map(), agents: new Map(), ready: [[], []], ends: { main: [0, 0], tree: [0, 0] },
       view: { parts: [], size: 0, batch: false, high: HIGH }, seen: { parts: [], size: 0, batch: false, high: SEEN },
       busy: new Map(), sides: new Map(), calls: new Map(), hold: [null, "paused"], done: false, wait: new Set(), share, acted,
@@ -294,7 +298,8 @@ export namespace Memory {
     buf.writeDoubleLE(at, 0);
     buf.writeUInt32LE(day, 8);
     buf.writeUInt32LE(length, 12);
-    fs.writeSync(fd, buf, 0, SLOT, (stream === "main" ? rec.i : Memory.slot(rec.l, rec.i)) * SLOT);
+    if (fs.writeSync(fd, buf, 0, SLOT, (stream === "main" ? rec.i : Memory.slot(rec.l, rec.i)) * SLOT) !== SLOT)
+      throw Error("Incomplete memory index write.");
   }
 
   export const read = Log.read;
@@ -350,6 +355,7 @@ export namespace Memory {
       }
     } finally {
       fs.closeSync(fd);
+      Disk.wrote(mem.dir + "/" + stream + ".index");
     }
     mem.ends[stream] = [day, at];
   }
@@ -359,7 +365,7 @@ export namespace Memory {
     const fd = fs.openSync(file, "a");
     try {
       const at = fs.fstatSync(fd).size;
-      fs.writeSync(fd, lines.map((line) => line + "\n").join(""));
+      fs.writeFileSync(fd, lines.map((line) => line + "\n").join(""));
       return at;
     } finally {
       fs.closeSync(fd);
@@ -390,13 +396,23 @@ export namespace Memory {
 
   // message i, from its file; null: none
   export function message(mem: Memory, i: number): Root | null {
-    return Number.isInteger(i) && i >= 0 && i < mem.count ? Memory.read(mem, "main", i) : null;
+    const row = Number.isInteger(i) && i >= 0 && i < mem.count ? Memory.read(mem, "main", i) : null;
+    return row ? mem.rules.apply(row) : null;
+  }
+
+  export async function manage(mem: Memory, input: Edit) {
+    const result = mem.rules.edit(input, mem.count);
+    await Disk.wrote(mem.dir + "/memory-rules.json");
+    return result;
   }
 
   // the pages logged; those `more` stay open, past the count, till one
   // that isn't
   export function push(mem: Memory, msgs: Msg[]): Root[] {
-    const roots = msgs.flatMap(Memory.pages).map((msg, k) => Memory.root(mem.count + mem.open + k, msg));
+    // Mask before pagination so an ordinary credential spanning pages is
+    // never stored as two unrecognisable fragments.
+    const roots = msgs.flatMap(msg => Memory.pages({ ...msg, text: redact(msg.text), line: msg.line && redact(msg.line) }))
+      .map((msg, k) => Memory.root(mem.count + mem.open + k, msg));
     const done = roots.findLastIndex((root) => !root.more) + 1;
     const ids = Array.from({ length: done === 0 ? 0 : mem.open + done }, (_, k) => mem.count + k);
     Memory.log(mem, "main", roots);
@@ -508,7 +524,8 @@ export namespace Memory {
   // node (l,i)'s text, kept or from its file; null: not built
   export function node(mem: Memory, part: Part): string | null {
     const slot = Memory.slot(part.l, part.i);
-    return mem.nodes.get(slot) ?? Memory.read(mem, "tree", slot)?.text ?? null;
+    const raw = mem.nodes.get(slot) ?? Memory.read(mem, "tree", slot)?.text ?? null;
+    return raw === null ? null : mem.rules.summary(part, raw);
   }
 
   export const roots = Log.roots;
@@ -517,7 +534,7 @@ export namespace Memory {
   // the nodes of `keys` built (none: any built), or messages
   export function down(mem: Memory, part: Part, keys: Set<number> | null): Part[] {
     const key = Memory.slot(part.l, part.i);
-    const text = Memory.node(mem, part);
+    const text = mem.nodes.get(key) ?? Memory.read(mem, "tree", key)?.text ?? null;
     if (text !== null) {
       mem.nodes.set(key, text);
     }
@@ -724,6 +741,7 @@ export namespace Memory {
 
   // nodes built: logged in one write, kept
   export function store(mem: Memory, parts: Array<Part & { text: string }>): void {
+    parts = parts.map(p => ({ ...p, text: redact(p.text) }));
     Memory.log(mem, "tree", parts.map(({ l, i, text }) => ({ l, i, text, size: Memory.bytes(text) })));
     for (const { l, i, text } of parts) {
       Memory.ready(mem, { l, i }, false);
@@ -743,7 +761,9 @@ export namespace Memory {
   // a call of node (l,i)'s summary, on the compactor
   export function ask(mem: Memory, l: number, i: number, text: string, blocks: Block[]): Call {
     const bill = Memory.bill(mem, l, i, text);
-    return AskAI.ask({ ...mem.share(), ...Pick.ask(config.COMPACTOR), blocks, bill, patient: true, yields: Memory.served(mem, l, i) === "import" ? mem.dir : undefined }, () => {});
+    const service = Memory.served(mem, l, i);
+    return AskAI.ask({ ...mem.share(), ...Pick.ask(config.COMPACTOR), blocks, bill, patient: true, service,
+      sourceBytes: Memory.bytes(text), yields: service === "import" ? mem.dir : undefined }, () => {});
   }
 
   // a summary's try: its call's end, the call held in `calls` till then
@@ -777,7 +797,7 @@ ${Memory.cut(line)}| ← LIMIT`;
 
   // of the view or a node above it: kept, or not built
   export function text(mem: Memory, part: Part): string {
-    return mem.nodes.get(Memory.slot(part.l, part.i)) ?? WAIT;
+    return mem.rules.summary(part, mem.nodes.get(Memory.slot(part.l, part.i)) ?? null) ?? WAIT;
   }
 
   // a line's bytes as calls get it: none until built
@@ -961,7 +981,10 @@ ${Memory.cut(line)}| ← LIMIT`;
   // mark only: a request takes four, and Anthropic.ts adds three (the
   // system prompt's, a reply's end's, the top-level)
   export function view(mem: Memory, end = mem.count, parts = mem.view.parts): Block[] {
-    const lines = Memory.before(parts, end).filter((part) => Memory.built(mem, part.l, part.i)).map((part) => Memory.line(part, Memory.text(mem, part)) + "\n");
+    const lines = Memory.before(parts, end).flatMap(p => mem.rules.expand(p)).flatMap(part => {
+      const text = mem.nodes.has(Memory.slot(part.l, part.i)) ? Memory.text(mem, part) : Memory.node(mem, part);
+      return text === null ? [] : [Memory.line(part, text) + "\n"];
+    });
     return Memory.blocks(lines);
   }
 
@@ -1114,7 +1137,7 @@ h4 { margin: .8em 0 .2em; color: #888; font-weight: normal; } pre { margin: 0; w
   // read whole; a name is letters and hyphens, never a path
   export function agent(mem: Memory, name: string): Root[] | null {
     const file = mem.dir + AGENTS + name + ".jsonl";
-    return /^[A-Za-z-]+$/.test(name) && fs.existsSync(file) ? Memory.file(file) : null;
+    return /^[A-Za-z-]+$/.test(name) && fs.existsSync(file) ? Memory.file(file).map(row => ({ ...row, text: redact(row.text) })) : null;
   }
 
   export function agent_new(mem: Memory): string {
@@ -1135,7 +1158,7 @@ h4 { margin: .8em 0 .2em; color: #888; font-weight: normal; } pre { margin: 0; w
   // its length read once, then counted (mem.agents)
   export function agent_push(mem: Memory, name: string, kind: Kind, text: string, thread?: string): number {
     const n = mem.agents.get(name) ?? Memory.agent(mem, name)?.length ?? 0;
-    const root = Memory.root(n, { kind, text, thread });
+    const root = Memory.root(n, { kind, text: redact(text), thread });
     Memory.append(mem.dir + AGENTS + name + ".jsonl", [JSON.stringify(root)]);
     mem.agents.set(name, n + 1);
     return root.i;

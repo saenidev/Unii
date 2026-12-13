@@ -40,7 +40,7 @@ test("MCP reads exact past text without loading a chat, starting a turn, or expo
     return JSON.parse((res.content as {text:string}[])[0].text);
   };
   try {
-    expect((await client.listTools()).tools.map(t=>t.name).sort()).toEqual(["uniichat_brief","uniichat_find","uniichat_recall","uniichat_search","uniichat_status","uniichat_wake","uniichat_zoom"]);
+    expect((await client.listTools()).tools.map(t=>t.name).sort()).toEqual(["uniichat_brief","uniichat_find","uniichat_memories","uniichat_recall","uniichat_search","uniichat_status","uniichat_wake","uniichat_zoom"]);
     expect((await call("recall",{pattern:"^exact-needle-\\d$"})).hits[0].id).toBe(0);
     expect((await call("find",{words:"later needle"})).hits[0].id).toBe(3);
     expect((await call("brief",{topic:"needle"})).hits.map((m:any)=>m.id)).toEqual([3,0]);

@@ -5,10 +5,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AskAI, type Ask, type Event } from "./AskAI.ts";
+import { providerTokens, type Totals } from "./Usage.ts";
 
 type Emit = (event: Event) => void;
 
-export async function subscription(ask: Ask, on: Emit, stop: AbortSignal): Promise<string> {
+export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?: (sample: Totals) => void): Promise<string> {
   if (ask.bill) throw Error("Subscription models are for self-hosted chats only.");
   stop.throwIfAborted();
   const cwd = mkdtempSync(join(tmpdir(), "unii-call-"));
@@ -36,7 +37,7 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal): Promi
         args.push("--image", file);
       }
       const proc = Bun.spawn([...args, "-"], { ...options, stdin: new Blob([text]) });
-      return await run(proc, signal, () => codex(AskAI.lines(proc.stdout), on));
+      return await run(proc, signal, () => codex(AskAI.lines(proc.stdout), on, usage));
     }
     const proc = Bun.spawn(["agy", "acp", "--sandbox", "--disable-telemetry", "--include-default-customizations=false"],
       { ...options, stdin: "pipe" });
@@ -44,7 +45,7 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal): Promi
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
       await proc.stdin.flush();
     };
-    return await run(proc, signal, () => antigravity(AskAI.lines(proc.stdout), send, cwd, ask, text, on));
+    return await run(proc, signal, () => antigravity(AskAI.lines(proc.stdout), send, cwd, ask, text, on, usage));
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -68,7 +69,7 @@ async function run(proc: Pick<Bun.Subprocess, "kill" | "exited">, signal: AbortS
   }
 }
 
-export async function codex(lines: AsyncIterable<string>, on: Emit): Promise<string> {
+export async function codex(lines: AsyncIterable<string>, on: Emit, usage?: (sample: Totals) => void): Promise<string> {
   let answer = "";
   let error = "";
   for await (const line of lines) {
@@ -76,7 +77,10 @@ export async function codex(lines: AsyncIterable<string>, on: Emit): Promise<str
     const item = msg.item;
     if (msg.type === "turn.failed") throw Error(msg.error?.message || error || "ChatGPT turn failed.");
     if (msg.type === "error") error = msg.message;
-    if (msg.type === "turn.completed") return answer;
+    if (msg.type === "turn.completed") {
+      usage?.(providerTokens(msg.usage));
+      return answer;
+    }
     if (item?.type === "mcp_tool_call" && item.server === "unii") {
       if (msg.type === "item.started") {
         on({ $: "Entry", kind: "tool", of: item.id, text: item.tool + " " + JSON.stringify(item.arguments) });
@@ -95,7 +99,7 @@ export async function codex(lines: AsyncIterable<string>, on: Emit): Promise<str
 // One outstanding ACP request at a time. Notifications and permission
 // requests can arrive between sending it and receiving its response.
 export async function antigravity(lines: AsyncIterable<string>, send: (msg: object) => Promise<void>,
-  cwd: string, ask: Ask, text: string, on: Emit): Promise<string> {
+  cwd: string, ask: Ask, text: string, on: Emit, usage?: (sample: Totals) => void): Promise<string> {
   const reader = lines[Symbol.asyncIterator]();
   let id = 0;
   let reply = "";
@@ -150,6 +154,7 @@ export async function antigravity(lines: AsyncIterable<string>, send: (msg: obje
   await request("session/set_model", { sessionId, modelId });
   const images = (ask.imgs ?? []).map(img => ({ type: "image", mimeType: img.type, data: img.data }));
   const out = await request("session/prompt", { sessionId, prompt: [{ type: "text", text }, ...images] });
+  usage?.(providerTokens(out.usage));
   if (out.stopReason !== "end_turn") throw Error("Antigravity stopped: " + out.stopReason);
   const result = reply.trim();
   flush();

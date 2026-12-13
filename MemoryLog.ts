@@ -1,6 +1,7 @@
 // The read-only log format, shared by the host and memory connector.
 // Loading this module must never open a chat, read model config or start jobs.
 import * as fs from "node:fs";
+import { redact } from "./Privacy.ts";
 
 type Part = { l: number; i: number };
 export type Stream = "main" | "tree";
@@ -26,7 +27,10 @@ export namespace Log {
       return null;
     }
     const line = Log.pread(Log.fd(mem, Log.path(mem, stream, day)), rec.readDoubleLE(0), rec.readUInt32LE(12));
-    return JSON.parse(line.toString("utf8"));
+    const row = JSON.parse(line.toString("utf8"));
+    if (typeof row.text === "string") row.text = redact(row.text);
+    if (typeof row.line === "string") row.line = redact(row.line);
+    return row;
   }
 
   // Unlike load(), this count does not rebuild or repair any files.

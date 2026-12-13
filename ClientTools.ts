@@ -2,6 +2,7 @@
 // request with the exact action. Only T3's matching allow-once reply releases
 // that action, in the current session and turn. No permission is cached.
 import { Machine, type Job } from "./Machine.ts";
+import { redact } from "./Privacy.ts";
 import { HostTools, type HostServer } from "./Mcp.ts";
 import type { Out } from "./Agent.ts";
 
@@ -30,7 +31,8 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   const allowed = await permit(tool);
   signal.throwIfAborted();
   if (allowed) update({ sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" });
-  const out = allowed ? await execute() : { text: "Operation declined by T3 Code.", fail: true };
+  const raw = allowed ? await execute() : { text: "Operation declined by T3 Code.", fail: true };
+  const out = { ...raw, text: redact(raw.text) };
   signal.throwIfAborted();
   update({ sessionUpdate: "tool_call_update", toolCallId: id, status: out.fail ? "failed" : "completed",
     content: [{ type: "content", content: { type: "text", text: out.text } }] });

@@ -15,6 +15,7 @@ import type { Database } from "bun:sqlite";
 import * as crypto from "node:crypto";
 import * as http2 from "node:http2";
 import * as path from "node:path";
+import { homedir } from "node:os";
 import { Billing } from "./Billing.ts";
 import * as config from "./Config.ts";
 import { Disk } from "./Disk.ts";
@@ -104,6 +105,9 @@ export namespace Cloud {
 
   // the server's processes share it (Server.ts, Disk.db)
   export function open(change: Cloud["change"], signed: Cloud["signed"], post: Cloud["post"]): Cloud {
+    if ((process.env.NODE_ENV === "test" || process.env.UNII_TEST_ISOLATED === "1") &&
+        path.resolve(config.DIR) === path.join(homedir(), ".unii"))
+      throw Error("Refusing to open the default account from a test.");
     const file = path.join(config.DIR, "cloud.db");
     const db = Disk.db(file);
     db.exec(SCHEMA);

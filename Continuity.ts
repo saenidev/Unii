@@ -1,0 +1,223 @@
+// ACP owns a stable stdio connection. Its socket/SSH hop can come and go.
+// Only discovery and session configuration can be reconstructed. Work that
+// reached a lost connection may already have had an effect, so never replay it.
+import { createInterface } from "node:readline";
+
+type Frame = { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: any; local?: string };
+export type Channel = { send: (msg: Frame) => void; close: () => void };
+export type Dial = (receive: (msg: Frame) => void, lost: () => void) => Promise<Channel>;
+type Session = { params: any; settings: Record<string,string>; instructions?: string; runtime?: string };
+const safe = new Set(["initialize","session/new","session/resume"]);
+const disconnected = "Private connection interrupted. Work may already have run. Reconnecting without replaying it. Check /unii recover before continuing.";
+
+export class Continuity {
+  private channel?: Channel;
+  private next = 0;
+  private ready = false;
+  private closed = false;
+  private failures = 0;
+  private last = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private initialize?: any;
+  private sessions = new Map<string,Session>();
+  private sent = new Map<number|string,Frame>();
+  private queue = new Map<number|string,{ message: Frame; timer: ReturnType<typeof setTimeout> }>();
+  private internal = new Map<string,(frame?: Frame) => void>();
+
+  constructor(private dial: Dial, private display: (msg: Frame) => void, private delay = 250) {}
+
+  private error(id: Frame["id"], message: string) {
+    if (id != null) this.display({jsonrpc:"2.0",id,error:{code:-32001,message}});
+  }
+
+  private remember(s: Session | undefined, options: any[]) {
+    if (!s || !Array.isArray(options)) return;
+    if (options.some(o => o.id === "model")) s.settings = {};
+    for (const o of options)
+      if (["model","thought_level","speed"].includes(o.id) && typeof o.currentValue === "string")
+        s.settings[o.id] = o.currentValue;
+  }
+
+  private receive(frame: Frame) {
+    this.last = Date.now();
+    const { id, method, result, params } = frame;
+    if (!method && typeof id === "string" && this.internal.has(id)) {
+      this.internal.get(id)!(frame);
+      return;
+    }
+    if (!method && id != null) {
+      const request = this.sent.get(id);
+      this.sent.delete(id);
+      if (!request) return;
+      if (result && request.method === "initialize") this.initialize = request.params ?? {};
+      if (result?.sessionId && (request.method === "session/new" || request.method === "session/resume")) {
+        this.sessions.set(result.sessionId, { params: request.params, settings:{} });
+      }
+      this.remember(this.sessions.get(result?.sessionId ?? request.params?.sessionId), result?.configOptions);
+      this.failures = 0;
+    }
+    if (method === "session/update" && params.update?.sessionUpdate === "config_option_update")
+      this.remember(this.sessions.get(params.sessionId), params.update.configOptions);
+    this.display(frame);
+  }
+
+  private control(method: string, params: any) {
+    const id = "unii-resume-" + crypto.randomUUID();
+    return new Promise<Frame>((resolve, reject) => {
+      const timer = setTimeout(() => done(), 9500);
+      const done = (frame?: Frame) => {
+        clearTimeout(timer);
+        this.internal.delete(id);
+        if (!frame || frame.error) reject(Error("Could not resume Unii."));
+        else resolve(frame);
+      };
+      this.internal.set(id, done);
+      this.channel!.send({jsonrpc:"2.0",id,method,params});
+    });
+  }
+
+  private lost(n: number) {
+    if (n !== this.next || this.closed) return;
+    this.next++;
+    this.ready = false;
+    const old = this.channel;
+    this.channel = undefined;
+    for (const done of this.internal.values()) done();
+    old?.close();
+    for (const [id, request] of this.sent) {
+      if (safe.has(request.method!)) this.enqueue(request);
+      else this.error(id, disconnected);
+    }
+    this.sent.clear();
+    const ms = Math.min(10000, this.delay * 2 ** Math.min(this.failures++, 6));
+    this.timer = setTimeout(() => void this.start(), ms);
+  }
+
+  async start() {
+    if (this.closed) return;
+    const n = ++this.next;
+    const lost = () => this.lost(n);
+    try {
+      const channel = await this.dial(frame => {
+        if (this.next === n && !this.closed) this.receive(frame);
+      }, lost);
+      if (this.closed || n !== this.next) return channel.close();
+      this.channel = channel;
+      if (this.initialize) {
+        await this.control("initialize", this.initialize);
+        for (const [sessionId, s] of this.sessions) {
+          const response = await this.control("session/resume", {
+            ...s.params, sessionId, _meta: { ...s.params._meta,
+              uniiResume: { settings:{ ...s.settings }, instructions:s.instructions, runtime:s.runtime } },
+          });
+          if (response.result?.sessionId !== sessionId) throw Error("Wrong session resumed.");
+          let options = response.result.configOptions;
+          // A rolling upgrade may connect to an older host that does not
+          // understand our resume metadata. Restore acknowledged picks only.
+          for (const configId of ["model", "thought_level", "speed"]) {
+            const value = s.settings[configId];
+            if (!value || options?.some((o:any) => o.id === configId && o.currentValue === value)) continue;
+            const ack = await this.control("session/set_config_option", {sessionId,configId,value});
+            options = ack.result?.configOptions;
+            if (!options?.some((o:any) => o.id === configId && o.currentValue === value))
+              throw Error("Could not restore the selected model configuration.");
+          }
+          this.remember(s, options);
+        }
+        this.failures = 0;
+      }
+      this.drain(n);
+    } catch { lost(); }
+  }
+
+  private drain(n: number) {
+    if (this.closed || n !== this.next) return;
+    this.ready = true;
+    for (const [id, queued] of this.queue) {
+      clearTimeout(queued.timer);
+      this.queue.delete(id);
+      this.input(queued.message);
+    }
+  }
+
+  private enqueue(message: Frame) {
+    if (message.id == null) return;
+    const id = message.id;
+    if (this.queue.has(id)) return;
+    if (this.queue.size >= 32) return this.error(id, "Connection busy. This request was not sent.");
+    const timer = setTimeout(() => {
+      this.queue.delete(id);
+      this.error(id, "Unii is reconnecting. This request was not sent.");
+    }, 20000);
+    this.queue.set(id, { message, timer });
+  }
+
+  input(msg: Frame) {
+    if (this.closed || msg.local) return;
+    const sid = msg.params?.sessionId;
+    if (msg.method === "session/close" || msg.method === "session/cancel") {
+      for (const [id, q] of this.queue) if (q.message.params?.sessionId === sid) {
+        this.queue.delete(id);
+        clearTimeout(q.timer);
+        this.error(id, "Cancelled before sending.");
+      }
+      if (msg.method === "session/close") this.sessions.delete(sid);
+      if (!this.ready) {
+        if (msg.id != null) this.display({ jsonrpc:"2.0", id:msg.id, result:{} });
+        return;
+      }
+    }
+    if (!this.ready || !this.channel) {
+      // Permission replies from a previous transport are never queued.
+      if (msg.method) this.enqueue(msg);
+      return;
+    }
+    if (msg.method === "session/prompt" && this.initialize && Date.now() - this.last > 60000) {
+      // Detect a dead connection after laptop sleep before forwarding work.
+      const n = this.next;
+      this.ready = false;
+      this.enqueue(msg);
+      void this.control("initialize", this.initialize).then(() => this.drain(n), () => this.lost(n));
+      return;
+    }
+    if (msg.method && msg.id != null) {
+      // The transport may scrub server credentials before forwarding.
+      // Keep the session setup only in this local process and never log it.
+      this.sent.set(msg.id, safe.has(msg.method) ? structuredClone(msg) :
+        { id: msg.id, method:msg.method, params:{sessionId:sid} });
+      const s = this.sessions.get(sid);
+      if (s && msg.method === "session/prompt") {
+        const parts = msg.params.prompt;
+        const match = /^<t3_code_instructions>([\s\S]*?)<\/t3_code_instructions>/.exec(parts?.[0]?.text ?? "");
+        if (match) s.instructions = match[1].trim();
+        const runtime = parts?.find((p:any) => p.type === "text" && p.text?.startsWith("<runtime_info>"));
+        if (runtime) s.runtime = runtime.text;
+      }
+    }
+    try { this.channel.send(msg); } catch { this.lost(this.next); }
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.timer);
+    for (const done of this.internal.values()) done();
+    for (const queued of this.queue.values()) clearTimeout(queued.timer);
+    this.queue.clear();
+    this.sent.clear();
+    this.sessions.clear();
+    this.channel?.close();
+  }
+}
+
+export function serveStdio(dial: Dial) {
+  const link = new Continuity(dial, msg => process.stdout.write(JSON.stringify(msg) + "\n"));
+  const front = createInterface({input:process.stdin, crlfDelay:Infinity});
+  front.on("line", line => {
+    try { link.input(JSON.parse(line)); }
+    catch { process.stdout.write('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Invalid JSON"}}\n'); }
+  });
+  front.once("close", () => link.close());
+  for (const sig of ["SIGINT","SIGTERM"] as const) process.once(sig, () => { link.close(); front.close(); process.stdin.destroy(); });
+  void link.start();
+}

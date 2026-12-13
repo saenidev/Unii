@@ -30,6 +30,10 @@ import { clip_page } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { COMPUTER, INT, STR, TOOLS, spec, type Job, type Spec } from "./Machine.ts";
 import { Memory } from "./Memory.ts";
+import { redact } from "./Privacy.ts";
+import { recordUsage } from "./Usage.ts";
+import { checkpoint } from "./Recovery.ts";
+import { Disk } from "./Disk.ts";
 import PROMPT from "./prompt.txt" with { type: "text" };
 import { EFFORTS, Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
@@ -335,7 +339,7 @@ export namespace Tools {
         const has = Tools.list(tools, who).some((t) => t.name === name);
         const out = has ? await Tools.call(tools, who, name, params.arguments ?? {}, signal, id) : { text: "No tool " + name + ".", fail: true };
         const imgs = (out.imgs ?? []).map((img) => ({ type: "image", data: img.data, mimeType: img.type }));
-        return { content: [{ type: "text", text: out.text }, ...imgs], isError: out.fail };
+        return { content: [{ type: "text", text: redact(out.text) }, ...imgs], isError: out.fail };
       }
       case "ping": {
         return {};
@@ -586,20 +590,29 @@ export namespace Tools {
   // before), the first `call` if it runs (its chat moved here); then its
   // report. Detached: a throw ends it as a failed reply, still reported
   export async function run(tools: Tools, agent: Agent, call: Call | null = null): Promise<void> {
+    let failed = false;
     try {
+      checkpoint(tools.mem.dir, agent.name, tools.turn?.session, "running");
       for (let more = true; more; call = null) {
         agent.call = call ?? AskAI.ask(Tools.ask(tools, agent), (ev) => tools.hooks.on(agent, ev));
         tools.hooks.change();
         const end = await agent.call.done;
         agent.call = null;
+        failed = !end.ok;
         agent.replies.push(end.ok ? end.text : "failed: " + end.text);
         more = end.ok && end.left.length > 0;
       }
     } catch (err: any) {
+      failed = true;
       agent.call = null;
       agent.replies.push("failed: " + String(err?.message ?? err));
     }
     tools.hooks.report(agent, report_text(agent.name, agent.replies.join("\n\n")), agent.stop);
+    try {
+      await Disk.synced();
+      if (!tools.mem.done || !agent.stop)
+        checkpoint(tools.mem.dir, agent.name, tools.turn?.session, failed && !agent.stop ? "failed" : "complete");
+    } catch { console.error("Worker completion was not durably confirmed."); }
   }
 
   // what pays an agent's calls
@@ -620,11 +633,13 @@ export namespace Tools {
         const system = Tools.system(SUB);
         const blocks = [...agent.view, Tools.devices(tools), log];
         const effort = role.effort ?? run.effort;
-        return { ...run, effort, system, blocks, searches: SEARCHES, server, bill, clientModel: tools.clientModel };
+        return { ...run, effort, system, blocks, searches: SEARCHES, server, bill, clientModel: tools.clientModel,
+          service: "agent", meter: row => recordUsage(tools.mem.dir, row) };
       }
       case "hands": {
         const system = Tools.system(HANDS.replace("{device}", role.device));
-        return { ...run, system, blocks: [...agent.view, log], searches: 0, server, bill, clientModel: tools.clientModel };
+        return { ...run, system, blocks: [...agent.view, log], searches: 0, server, bill, clientModel: tools.clientModel,
+          service: "computer", meter: row => recordUsage(tools.mem.dir, row) };
       }
     }
   }

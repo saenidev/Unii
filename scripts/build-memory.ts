@@ -8,6 +8,8 @@ await sign(binary, "dev.uniichat.memory");
 if (process.argv.includes("--t3")) {
   await $`bun build --compile T3.ts --outfile dist/uniichat-t3`;
   await sign("dist/uniichat-t3", "dev.uniichat.t3");
+  await $`bun build --compile Term.ts --outfile dist/unii`;
+  await sign("dist/unii", "dev.uniichat.terminal");
 }
 
 // Sign the final Mach-O, including the embedded bytecode. Some Bun versions

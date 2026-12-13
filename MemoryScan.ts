@@ -2,10 +2,12 @@
 // them. Gaps (act-only records), day boundaries and oversized rows split a run.
 import { Log, SLOT, type LogReader } from "./MemoryLog.ts";
 import type { RE2JS } from "re2js";
+import { redact } from "./Privacy.ts";
 
-export type Message = { i: number; text: string; date: string; kind: string; source?: string; sourceId?: number; more?: boolean; imported?: boolean; thread?: string };
+export type Message = { i: number; text: string; date: string; kind: string; source?: string; sourceId?: number; more?: boolean; imported?: boolean; thread?: string; project?: string };
 export function checked(row: Message | null, id: number): Message {
   if (row?.i !== id || typeof row.text !== "string") throw Error("Index changed during read");
+  row.text = redact(row.text);
   return row;
 }
 

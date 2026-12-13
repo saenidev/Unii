@@ -416,3 +416,30 @@ header > .imping { display: flex; flex-direction: column; justify-content: cente
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 @keyframes gone { to { opacity: 0; } }
 @keyframes hold { to { visibility: visible; } }
+
+/* Commands belong to the active viewer. Preserve the conversation underneath. */
+#unii-controls { inset: 0; margin: auto; width: min(570px, 100vw - 28px); padding: 18px;
+  max-height: 86dvh; overflow: auto; }
+#unii-controls::backdrop { background: var(--veil); }
+#unii-controls .control-head, #unii-controls nav, #unii-controls form { display: flex; align-items: center; gap: 8px; }
+#unii-controls .control-head { justify-content: space-between; font-size: 17px; }
+#unii-controls .control-head button { color: var(--mid); font-size: 23px; line-height: 1; width: 32px; height: 32px; border-radius: 8px; }
+#unii-controls button:hover { background: var(--hover); }
+#unii-controls nav { margin: 10px 0 0; border-bottom: 1px solid var(--hair); gap: 14px; flex-wrap: wrap; }
+#unii-controls nav button { padding: 9px 0; font-size: 13px; color: var(--mid); border-bottom: 2px solid transparent; transition: color .12s, border-color .12s; }
+#unii-controls nav button:hover { color: var(--ink); background: transparent; }
+#unii-controls nav [aria-pressed=true] { color: var(--accent); border-color: currentColor; }
+#unii-controls .response { margin: 14px 0; min-height: 120px; max-height: 47dvh; overflow: auto;
+  white-space: pre-wrap; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+#unii-controls .response[aria-busy=true] { color: var(--mid); }
+#unii-controls form { padding: 6px 6px 6px 12px; border: 1px solid var(--frame); border-radius: 13px; }
+#unii-controls form:focus-within { border-color: var(--accent); }
+#unii-controls select { color: var(--accent); background: var(--lift); border: none; font: inherit; font-size: 14px; max-width: 110px; }
+#unii-controls select option { color: var(--ink); background: var(--lift); }
+#unii-controls input { min-width: 0; flex: 1; color: var(--ink); background: none; font: inherit; border: 0; outline: none; }
+#unii-controls .run { font-weight: 600; padding: 8px 14px; background: var(--ink); color: var(--paper); border-radius: 9px; }
+@media (max-width: 400px) {
+  #unii-controls { padding: 13px; }
+  #unii-controls nav { gap: 10px; }
+  #unii-controls nav button { font-size: 12px; }
+}

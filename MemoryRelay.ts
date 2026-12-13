@@ -42,17 +42,21 @@ export class Backend {
   }
 
   call: Forward = async (name, args, signal) => {
-    try {
-      const client = await this.connect();
-      signal.throwIfAborted();
-      return await client.request({ method: "tools/call", params: { name, arguments: args } }, CallToolResultSchema, { signal });
-    } catch {
-      // No automatic replay on a lost acknowledgement. The host deduplicates
-      // explicit retries of the same note. Don't echo SSH errors or arguments.
-      const error = name === "uniichat_note"
-        ? "No acknowledgement. Check the account host and retry with the same text."
-        : "Unii memory unavailable. Check the private connection and retry.";
-      return { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
+    const write = name === "uniichat_note" || name === "uniichat_manage";
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const client = await this.connect();
+        signal.throwIfAborted();
+        return await client.request({ method: "tools/call", params: { name, arguments: args } }, CallToolResultSchema, { signal });
+      } catch {
+        if (!write && !signal.aborted && !attempt && !this.link) continue;
+        // No automatic replay on a lost acknowledgement. The host deduplicates
+        // explicit retries of the same note. Don't echo SSH errors or arguments.
+        const error = name === "uniichat_manage" ? "No acknowledgement. Check uniichat_memories before trying again." : name === "uniichat_note"
+          ? "No acknowledgement. Check the account host and retry with the same text."
+          : "Unii memory unavailable. Check the private connection and retry.";
+        return { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
+      }
     }
   };
 

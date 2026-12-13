@@ -88,7 +88,8 @@ test("one backend handles overlapping IDs, cancellation, reconnect, restricted t
     release.resolve();
     expect((await first).id).toBe(7);
     expect(upstream).toHaveLength(1);
-    expect((await a.client.listTools()).tools).toHaveLength(7);
+    expect((await a.client.listTools()).tools).toHaveLength(8);
+    await expect(call(a.client, "manage", {action:"forget",id:0})).rejects.toThrow();
     await expect(call(a.client, "note", { memory: "blocked" })).rejects.toThrow();
     await expect(call(a.client, "zoom", { id: -1 })).rejects.toThrow();
     expect(calls).toEqual(["uniichat_zoom", "uniichat_zoom"]);
@@ -156,7 +157,7 @@ test("a writable relay uses the sole account writer, deduplicates retries and se
   const client = await peer(relayPath("private-host", true, home));
   try {
     const c = client.client;
-    expect((await c.listTools()).tools).toHaveLength(8);
+    expect((await c.listTools()).tools).toHaveLength(10);
     expect((await call(c, "status")).writable).toBe(true);
     expect((await call(c, "find", { words: "fixture" })).hits).toEqual([]);
     const memory = "Fixture note belongs only to this isolated account.";
@@ -168,6 +169,30 @@ test("a writable relay uses the sole account writer, deduplicates retries and se
     await expect(call(c, "note", { memory: "🦋".repeat(121) })).rejects.toThrow("480 bytes");
     await expect(call(c, "note", { memory: "password=example-only" })).rejects.toThrow("Possible credential");
     expect((await call(c, "status")).messages).toBe(1);
+    const flush = Disk.flush;
+    const next = { memory: "Durability after storage failure." };
+    try {
+      Disk.flush = async () => { throw Error("simulate disk unavailable"); };
+      await expect(call(c, "note", next)).rejects.toThrow("No acknowledgement");
+      await expect(call(c, "note", next)).rejects.toThrow("No acknowledgement");
+      expect(Disk.health().failedAt).toBeDefined();
+    } finally { Disk.flush = flush; }
+    expect(await call(c, "note", next)).toEqual({ saved: true, duplicate: true });
+    expect(Disk.health().failedAt).toBeUndefined();
+    expect((await call(c, "status")).messages).toBe(2);
+    expect((await call(c, "manage", { action: "pin", id: 0 })).pinned).toBe(true);
+    expect((await call(c, "wake")).priority[0].id).toBe(0);
+    expect((await call(c, "manage", { action: "correct", id: 0, text: "Updated preference" })).corrected).toBe(true);
+    expect((await call(c, "search", {query:"fixture"})).hits).toHaveLength(0);
+    expect((await call(c, "zoom", {id:0})).text).toBe("Updated preference");
+    await call(c, "manage", { action: "forget", id: 0 });
+    expect((await call(c, "zoom", {id:0})).text).toBe("[Forgotten]");
+    expect(await call(c, "note", { memory })).toEqual({ saved: true, duplicate: true });
+    expect((await call(c, "status")).messages).toBe(2);
+    expect((await call(c, "search", {query:"fixture"})).hits).toHaveLength(0);
+    expect((await call(c, "memories")).entries[0].forgotten).toBe(true);
+    await call(c, "manage", { action: "restore", id: 0 });
+    expect((await call(c, "zoom", {id:0})).text).toBe(memory);
   } finally {
     const closed = once(relay, "close");
     await client.close();

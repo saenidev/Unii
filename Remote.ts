@@ -9,25 +9,26 @@ import * as os from "node:os";
 import { Machine } from "./Machine.ts";
 import { Computer } from "./Computer.ts";
 import { HostTools } from "./Mcp.ts";
-import { parseEnv } from "node:util";
+import { configureClaude } from "./LocalClaude.ts";
 import { Agent } from "./Agent.ts";
 import { KEYS } from "./Config.ts";
 import { Anthropic } from "./Anthropic.ts";
 import { voice } from "./Voice.ts";
 import { shareStartup, uniiSsh } from "./UniiSsh.ts";
 import { ClientTools } from "./ClientTools.ts";
+import { emptyTotals, addTokens, type RecordUsage } from "./Usage.ts";
+import { probe } from "./Health.ts";
+import { Pick } from "./Pick.ts";
+import { serveStdio, type Channel } from "./Continuity.ts";
 
 type View = { cwd: string; host: HostTools; client?: ClientTools };
 export async function remote(host: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host)) throw Error("Use an SSH host alias.");
-  const hub = Bun.file(path.join(os.homedir(), ".cli-proxy-api/hub-keys.env"));
-  if (await hub.exists()) {
-    const {HUB_URL, HUB_API_KEY} = parseEnv(await hub.text());
-    if (HUB_URL !== "http://127.0.0.1:8317" || !HUB_API_KEY) throw Error("Invalid local proxy configuration");
-    Anthropic.wire.url = HUB_URL + "/v1/messages";
-    Anthropic.wire.count = async () => null;
-    KEYS.anthropic = HUB_API_KEY;
-  }
+  await configureClaude();
+  serveStdio((receive, lost) => channel(host, receive, lost));
+}
+
+async function channel(host: string, receive: (frame: any) => void, lost: () => void): Promise<Channel> {
   const { options, control, opening } = uniiSsh(host);
   const release = await shareStartup(opening);
   const dir = fs.mkdtempSync("/tmp/unii-ssh-");
@@ -53,16 +54,14 @@ export async function remote(host: string) {
     if (i < 0) throw Error("Missing T3 approval for this action.");
     list.splice(i,1);
   }
-  const front = createInterface({input:process.stdin,crlfDelay:Infinity});
-  front.on("line",line => {
-    const msg = JSON.parse(line);
+  function input(msg: any) {
     if (msg.local) return;
     if (msg.method === "session/new" || msg.method === "session/resume") {
       const {cwd,mcpServers=[]} = msg.params;
       const view = {cwd,host:new HostTools(mcpServers,cwd,async()=>true)};
       pending.set(msg.id,view);
       msg.params.mcpServers = mcpServers.map(({name}:{name:string}) => ({name}));
-      msg.params._meta = {...msg.params._meta,uniiRemote:true,uniiClientTools:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
+      msg.params._meta = {...msg.params._meta,uniiRemote:true,uniiClientTools:true,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
     } else if (msg.method==="session/close") {
       const id = msg.params.sessionId;
       void views.get(id)?.client?.close();
@@ -84,8 +83,7 @@ export async function remote(host: string) {
       }
     }
     send(msg);
-  });
-  front.on("close",()=>ssh.stdin.end());
+  }
   const back = createInterface({input:ssh.stdout,crlfDelay:Infinity});
   if (release) back.once("line", release);
   async function execute(msg:any, signal:AbortSignal) {
@@ -93,6 +91,12 @@ export async function remote(host: string) {
     const view = views.get(sessionId);
     if (!view) throw Error("Unknown T3 client.");
     switch(op) {
+      case "health": {
+        if (!Array.isArray(input.picks) || input.picks.length > 8 || input.picks.some((p: Pick) =>
+          !["claude-api","antigravity"].includes(p.vendor) || !Pick.model(p.vendor, p.model))) throw Error("Invalid health query.");
+        if (input.refresh && input.picks.some((p: Pick) => p.vendor === "claude-api")) await configureClaude();
+        return probe(input.picks, {proxy:Anthropic.wire.url, key:KEYS.anthropic}, input.refresh === true);
+      }
       case "clientJob":
       case "clientMcp":
         if (!view.client) throw Error("No T3 permission channel for this session.");
@@ -137,13 +141,15 @@ export async function remote(host: string) {
           return fetch(url,{unix,method:"POST",headers:{"content-type":"application/json"},body:await req.arrayBuffer(),signal:AbortSignal.any([signal,req.signal]),timeout:false} as RequestInit);
         }}) : null;
         try {
-          const call=Agent.ask({...input, server:proxy ? "http://127.0.0.1:"+proxy.port+url.pathname : ""},
+          const usage = emptyTotals();
+          const call=Agent.ask({...input, meter: (row: RecordUsage) => addTokens(usage, row),
+              server:proxy ? "http://127.0.0.1:"+proxy.port+url.pathname : ""},
             event => send({local:"modelEvent",id,event}));
           signal.addEventListener("abort",call.stop,{once:true});
           const end = await call.done;
           signal.removeEventListener("abort",call.stop);
           if (!end.ok) throw Error(end.text);
-          return end.text;
+          return input.returnUsage ? { text: end.text, usage } : end.text;
         } finally { proxy?.stop(true); }
       }
       default: throw Error("Unknown client operation.");
@@ -159,12 +165,12 @@ export async function remote(host: string) {
         if (msg.result?.sessionId) {
           const sessionId = msg.result.sessionId;
           view.client = new ClientTools(sessionId, view.cwd, view.host.servers,
-            data => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n"));
+            data => receive({ jsonrpc: "2.0", ...data }));
           views.set(sessionId, view);
         }
       }
       if (msg.method==="session/request_permission") permissions.set(msg.id,{sessionId:msg.params.sessionId,input:msg.params.toolCall.rawInput});
-      process.stdout.write(line+"\n");
+      receive(msg);
       return;
     }
     if (msg.local==="cancel") return jobs.get(msg.id)?.abort();
@@ -198,6 +204,12 @@ export async function remote(host: string) {
       { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 1500 });
     fs.rmSync(dir,{recursive:true,force:true});
   };
-  for (const sig of ["SIGINT","SIGTERM"] as const) process.once(sig,()=>ssh.kill());
-  ssh.on("close",code=>{cleanup();process.exit(code ?? 1);});
+  ssh.once("error", lost);
+  ssh.once("close", () => { cleanup(); lost(); });
+  return { send: input, close: () => {
+    for (const ctrl of jobs.values()) ctrl.abort();
+    ssh.stdin.end();
+    if (ssh.exitCode === null) ssh.kill();
+  } };
+
 }

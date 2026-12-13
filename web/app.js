@@ -1037,6 +1037,13 @@ function view_act(v, act) {
       if (word === "/halt") {
         return [{ $: "goal", text: null }];
       }
+      if (word === "/unii") {
+        if (images.length) {
+          v.notes.push("Send attachments separately from Unii controls.");
+          return [];
+        }
+        return [{ $: "harness", text: text.slice(word.length).trim() || "help" }];
+      }
       if (goal === "") {
         v.notes.push("/goal needs one: /goal <message>.");
         return [];
@@ -1202,11 +1209,15 @@ function view_live(v, agent) {
   }
   return v.pages.get(agent)?.live ?? null;
 }
-function link_open(v, link) {
+function link_open(v, link, attempt = 0) {
   const ws = link.open("?tab=" + v.tab + "&wire=" + WIRE);
+  let dropped = false;
   let heard = Date.now();
   const tick = setInterval(() => Date.now() - heard > PING && drop(), PING / 2);
   async function drop(moved = false) {
+    if (dropped || v.ws !== ws)
+      return;
+    dropped = true;
     const up = v.up;
     ws.onmessage = null;
     ws.onclose = null;
@@ -1214,7 +1225,11 @@ function link_open(v, link) {
     ws.close();
     [v.ws, v.up] = [null, false];
     if (moved || await link.lost(up)) {
-      setTimeout(() => link_open(v, link), moved ? 0 : RETRY);
+      const failures = up || moved ? 0 : Math.min(4, attempt + 1);
+      setTimeout(() => {
+        if (!v.ws)
+          link_open(v, link, failures);
+      }, moved ? 0 : RETRY * 2 ** failures);
     }
   }
   function flush() {
@@ -1734,6 +1749,33 @@ function chat() {
   };
   $(".attach").onclick = () => file.click();
   $("#menu .out").onclick = signout;
+  $("#menu .controls").onclick = () => {
+    $("#menu").hidePopover();
+    controls("health");
+  };
+  for (const button of document.querySelectorAll("#unii-controls [data-query]"))
+    button.onclick = () => controls(button.dataset.query);
+  const action = $("#control-action");
+  action.onchange = () => {
+    const input = $("#control-input");
+    input.placeholder = {
+      "": "Command or help",
+      recall: "Search a topic",
+      "memory correct": "#12 New wording",
+      "memory supersede": "#12 #17",
+      "recover resume": "Worker name or turn"
+    }[action.value] ?? "Memory ID, e.g. #12";
+    input.focus();
+  };
+  $("#unii-controls form").onsubmit = (ev) => {
+    ev.preventDefault();
+    const input = $("#control-input");
+    const text = input.value.trim().replace(/^\/unii\s*/i, "");
+    if (text) {
+      input.value = "";
+      controls((action.value + " " + text).trim());
+    }
+  };
   $(".mic").onclick = mic;
   file.onchange = () => {
     attach([...file.files ?? []]);
@@ -1810,11 +1852,41 @@ function pics(imgs) {
   $("#pics").replaceChildren(...els);
   draw(true);
 }
+var controlRequest = 0;
+function controls(text) {
+  const sequence = ++controlRequest;
+  const panel = $("#unii-controls");
+  const result = $("#unii-controls .response");
+  if (!panel.matches(":popover-open"))
+    panel.showPopover();
+  const action = $("#control-action");
+  if (text === "memory" || text === "recover" || text === "usage" || text.startsWith("health")) {
+    action.value = text === "memory" ? "recall" : "";
+    $("#control-input").placeholder = action.value ? "Search a topic" : "Command or help";
+  }
+  for (const b of panel.querySelectorAll("[data-query]")) {
+    const tab = text.split(" ")[0] === "recall" ? "memory" : text.split(" ")[0];
+    b.setAttribute("aria-pressed", String(tab === b.dataset.query.split(" ")[0]));
+  }
+  result.textContent = v.up ? "Checking…" : "Waiting for the private connection…";
+  result.setAttribute("aria-busy", "true");
+  link_send(v, { $: "harness", text }, (answer) => {
+    if (sequence !== controlRequest)
+      return;
+    result.removeAttribute("aria-busy");
+    result.textContent = answer.error ?? answer.text ?? "Done.";
+    result.scrollTop = 0;
+  });
+}
 function act(a) {
   const said = a.$ === "Send" ? a.text.trim() : "";
   P.end = P.end || a.$ === "Send";
   P.rows = true;
   for (const msg of view_act(v, a)) {
+    if (msg.$ === "harness") {
+      controls(msg.text);
+      continue;
+    }
     link_send(v, msg, a.$ === "Send" ? (out) => back(a, out) : undefined, said);
   }
   draw(a.$ === "Send");

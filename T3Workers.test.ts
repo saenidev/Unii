@@ -28,6 +28,9 @@ const destinations = [
 ];
 
 async function fixture(parentThreadId: string, account = crypto.randomUUID() + "@test.invalid") {
+  let loseDispatch = false;
+  let loseReport = false;
+  let finalState = "completed";
   const calls: { tool: string; input: any }[] = [];
   const events: any[] = [];
   const endpoint = Bun.serve({
@@ -46,6 +49,14 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
         });
       const { name: tool, arguments: input } = msg.params;
       calls.push({ tool, input });
+      if (tool === "delegate_task" && loseDispatch) {
+        loseDispatch = false;
+        return reply({ isError:true, content:[{type:"text",text:"Confirmation lost"}] });
+      }
+      if (tool === "task_status" && loseReport) {
+        loseReport = false;
+        return reply({ isError:true, content:[{type:"text",text:"Status unavailable"}] });
+      }
       let result: any;
       if (tool === "orchestrator_capabilities") {
         result = {
@@ -74,7 +85,7 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
         result = {
           taskId: input.taskId,
           childThreadId: "thread1",
-          status: "completed",
+          status: finalState,
           summary: "confirmed result " + input.taskId,
         };
       } else if (tool === "task_cancel") result = { taskId: input.taskId, status: "cancel_requested" };
@@ -124,6 +135,9 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
     use,
     prompt,
     account,
+    loseDispatch: () => { loseDispatch = true; },
+    loseReport: () => { loseReport = true; },
+    interrupted: () => { finalState = "interrupted"; },
     deny: () => {
       allow = false;
     },
@@ -216,4 +230,60 @@ test("unsupported and declined targets never spawn an internal or recursive work
   expect((await x.use("spawn", { tasks: ["a"] })).fail).toBe(true);
   expect(x.calls.some((c) => c.tool === "delegate_task")).toBe(false);
   expect(x.s.open().tools.agents.size).toBe(0);
+});
+
+test("unconfirmed native requests survive reconnect without automatic re-dispatch", async () => {
+  const x = await fixture("unconfirmed");
+  x.loseDispatch();
+  expect((await x.use("spawn",{tasks:["implement work"]},"stable-key")).fail).toBe(true);
+  const original = x.calls.find(c => c.tool==="delegate_task")!;
+  x.s.detach();
+  const y = await fixture("unconfirmed",x.account);
+  const visible = await y.use("list_agents",{});
+  const name = visible.text.split("retry ").at(-1)!;
+  expect(visible.text).toContain("delivery uncertain");
+  expect(y.calls.some(c=>c.tool==="delegate_task")).toBe(false);
+  await y.prompt("/unii recover retry " + name);
+  const retried = y.calls.filter(c=>c.tool==="delegate_task");
+  expect(retried).toHaveLength(1);
+  expect(retried[0].input).toEqual(original.input);
+  await expect(y.prompt("/unii recover retry " + name)).rejects.toThrow();
+  expect(y.calls.filter(c=>c.tool==="delegate_task")).toHaveLength(1);
+});
+
+test("a confirmed terminal wake survives a failed lookup, recovered report is delivered once", async () => {
+  const x = await fixture("report-recovery");
+  const name = (await x.use("spawn", { tasks:["check file"] })).text.split(" ")[0];
+  x.loseReport();
+  await expect(x.prompt("Delegated task task1 in child thread thread1 [interrupted].")).rejects.toThrow("Status unavailable");
+  const y = await fixture("report-recovery", x.account);
+  y.interrupted();
+  await y.prompt("/unii recover");
+  await y.prompt("/unii recover");
+  const mem = y.s.open().mem;
+  expect(Array.from({length:mem.count},(_,i)=>Memory.message(mem,i)!).filter(r=>r.kind==="work")).toHaveLength(1);
+  expect(y.calls.filter(c=>c.tool==="task_status")).toHaveLength(1);
+  expect(y.calls.some(c=>c.tool==="t3_thread_send")).toBe(false);
+  await y.prompt("/unii recover resume " + name);
+  expect(y.calls.filter(c=>c.tool==="t3_thread_send")).toHaveLength(1);
+  expect(y.calls.at(-1)?.input.threadId).toBe("thread1");
+});
+
+test("a blocked parent model still retains its child's verified completion", async () => {
+  const x = await fixture("blocked-parent");
+  await x.use("spawn", {tasks:["verify docs"]});
+  x.s.detach();
+  const was = process.env.UNII_PREFLIGHT;
+  try {
+    x.s.probe = async picks => [{model:picks[0].model, state:"quota",windows:[]}];
+    process.env.UNII_PREFLIGHT = "1";
+    await x.s.api.handle("session/set_model", {sessionId:x.s.id,modelId:"opus-5.5"});
+    await expect(x.prompt("Delegated task task1 in child thread thread1 [completed].")).rejects.toThrow("Quota exhausted");
+    const mem = x.s.open().mem;
+    const rows = Array.from({length:mem.count},(_,i)=>Memory.message(mem,i)!);
+    expect(rows.filter(r=>r.kind==="work" && r.text.includes("confirmed result task1"))).toHaveLength(1);
+    expect(rows.some(r=>r.text.includes("Delegated task task1"))).toBe(false);
+  } finally {
+    if (was === undefined) delete process.env.UNII_PREFLIGHT; else process.env.UNII_PREFLIGHT = was;
+  }
 });

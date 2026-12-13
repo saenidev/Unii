@@ -124,6 +124,7 @@ export type Body   = () => any;
 // the acts a view sends (out: a job's output): changes, then reads; a
 // message's body is its images (sizes given), then its text
 export type Client =
+  | { $: "harness"; text: string }
   | { $: "say"; sizes: number[]; body: Body }
   | { $: "import"; body: Body }
   | { $: "voice"; type: string; body: Body }
@@ -392,6 +393,10 @@ export function view_act(v: View, act: Act): Client[] {
       if (word === "/halt") {
         return [{ $: "goal", text: null }];
       }
+      if (word === "/unii") {
+        if (images.length) { v.notes.push("Send attachments separately from Unii controls."); return []; }
+        return [{ $: "harness", text: text.slice(word.length).trim() || "help" }];
+      }
       if (goal === "") {
         v.notes.push("/goal needs one: /goal <message>.");
         return [];
@@ -609,11 +614,14 @@ function view_live(v: View, agent: string | undefined): Live[] | null {
 // drops a socket silent for a PING. A socket closed as MOVE opens again
 // at once, unseen: no link was lost.
 
-export function link_open(v: View, link: Link): void {
+export function link_open(v: View, link: Link, attempt = 0): void {
   const ws   = link.open("?tab=" + v.tab + "&wire=" + WIRE);
+  let dropped = false;
   let heard  = Date.now();
   const tick = setInterval(() => Date.now() - heard > PING && drop(), PING / 2);
   async function drop(moved = false): Promise<void> {
+    if (dropped || v.ws !== ws) return;
+    dropped = true;
     const up = v.up;
     ws.onmessage = null;
     ws.onclose   = null;
@@ -621,7 +629,8 @@ export function link_open(v: View, link: Link): void {
     ws.close();
     [v.ws, v.up] = [null, false];
     if (moved || await link.lost(up)) {
-      setTimeout(() => link_open(v, link), moved ? 0 : RETRY);
+      const failures = up || moved ? 0 : Math.min(4, attempt + 1);
+      setTimeout(() => { if (!v.ws) link_open(v, link, failures); }, moved ? 0 : RETRY * 2 ** failures);
     }
   }
   // sends, in order, the acts not sent on this socket
