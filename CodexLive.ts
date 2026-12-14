@@ -71,6 +71,7 @@ export async function liveCodex(
   inbox: Inbox,
   on: (event: Event) => void,
   usage?: (sample: Totals) => void,
+  progress?: () => void,
 ) {
   let threadId = "",
     turnId = "",
@@ -113,6 +114,7 @@ export async function liveCodex(
             closed = true;
             continue;
           }
+          progress?.();
           inbox.pending.shift();
           pending = 0;
           pump();
@@ -150,6 +152,12 @@ export async function liveCodex(
         continue;
       }
       if (p?.threadId !== threadId) continue;
+      // Only count work on this turn. Never forward private deltas.
+      if (p.turnId != null && p.turnId !== turnId) continue;
+      if (turnId && p.turnId === turnId) {
+        const reasoning = method === "item/reasoning/textDelta" || method === "item/reasoning/summaryTextDelta";
+        if ((reasoning && p.delta) || (method === "item/mcpToolCall/progress" && p.message)) progress?.();
+      }
       if (method === "thread/tokenUsage/updated") {
         const total = p.tokenUsage.total;
         tokens = providerTokens({ ...total, cached_input_tokens: total.cachedInputTokens });

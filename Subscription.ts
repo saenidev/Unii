@@ -15,7 +15,6 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
   if (ask.bill) throw Error("Subscription models are for self-hosted chats only.");
   stop.throwIfAborted();
   const cwd = mkdtempSync(join(tmpdir(), "unii-call-"));
-  const signal = AbortSignal.any([stop, AbortSignal.timeout(20 * 60_000)]);
   const instructions = ask.server
     ? "Use only the unii MCP server for tools. The local CLI workspace is empty and is not a user device."
     : "Use no tools. Return only the requested text.";
@@ -34,10 +33,10 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
       const live = ask.liveSteering && process.env.UNII_MANAGED_HOST === "1" && liveCommand(config);
       if (live && inbox) {
         const proc = Bun.spawn(live, { ...options, stdin:"pipe" });
-        return await run(proc, signal, () => liveCodex(AskAI.lines(proc.stdout), msg => {
+        return await runSubscription(proc, stop, on, (emit, progress) => liveCodex(AskAI.lines(proc.stdout), msg => {
           proc.stdin.write(JSON.stringify(msg) + "\n");
           proc.stdin.flush();
-        }, cwd, ask, text, inbox, on, usage));
+        }, cwd, ask, text, inbox, emit, usage, progress));
       }
       const args = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "--skip-git-repo-check",
         "--sandbox", "read-only", ...config, "-m", ask.model];
@@ -47,7 +46,7 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
         args.push("--image", file);
       }
       const proc = Bun.spawn([...args, "-"], { ...options, stdin: new Blob([text]) });
-      return await run(proc, signal, () => codex(AskAI.lines(proc.stdout), on, usage));
+      return await runSubscription(proc, stop, on, emit => codex(AskAI.lines(proc.stdout), emit, usage));
     }
     const proc = Bun.spawn(["agy", "acp", "--sandbox", "--disable-telemetry", "--include-default-customizations=false"],
       { ...options, stdin: "pipe" });
@@ -55,27 +54,48 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
       await proc.stdin.flush();
     };
-    return await run(proc, signal, () => antigravity(AskAI.lines(proc.stdout), send, cwd, ask, text, on, usage));
+    return await runSubscription(proc, stop, on, emit => antigravity(AskAI.lines(proc.stdout), send, cwd, ask, text, emit, usage));
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }
 
-async function run(proc: Pick<Bun.Subprocess, "kill" | "exited">, signal: AbortSignal, read: () => Promise<string>) {
-  const kill = () => proc.kill();
-  signal.addEventListener("abort", kill, { once: true });
+// A long tool loop can keep making progress for hours. Measure silence
+// per call. Transport traffic and unacknowledged input do not extend it.
+const IDLE_MINUTES = 20;
+export async function runSubscription(
+  proc: Pick<Bun.Subprocess, "kill" | "exited">, stop: AbortSignal, on: Emit,
+  read: (emit: Emit, progress: () => void) => Promise<string>,
+) {
+  const idle = new AbortController();
+  const signal = AbortSignal.any([stop, idle.signal]);
+  const timer = setTimeout(() => idle.abort(new Error(
+    "No model or tool progress for " + IDLE_MINUTES + " minutes"
+  )), IDLE_MINUTES * 60_000);
+  const progress = () => { if (!signal.aborted) timer.refresh(); };
+  const emit: Emit = event => {
+    signal.throwIfAborted();
+    if (event.$ === "Entry" || event.text) progress();
+    on(event);
+  };
+  // A CLI can ignore SIGTERM or leave its output pipe open. Bound shutdown
+  // separately so Stop and an actual stall both release the ACP prompt.
+  const interrupted = Promise.withResolvers<never>();
+  const interrupt = () => interrupted.reject(signal.reason);
+  signal.addEventListener("abort", interrupt, { once: true });
   try {
     signal.throwIfAborted();
-    const answer = await read();
+    const answer = await Promise.race([read(emit, progress), interrupted.promise]);
+    signal.throwIfAborted();
     if (!answer.trim()) throw Error("The model returned an empty reply.");
     return answer;
-  } catch (error) {
-    signal.throwIfAborted();
-    throw error;
   } finally {
-    signal.removeEventListener("abort", kill);
-    kill();
-    await proc.exited;
+    clearTimeout(timer);
+    signal.removeEventListener("abort", interrupt);
+    proc.kill();
+    const force = setTimeout(() => proc.kill("SIGKILL"), 2000);
+    try { await proc.exited; }
+    finally { clearTimeout(force); }
   }
 }
 
