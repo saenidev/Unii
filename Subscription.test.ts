@@ -111,59 +111,65 @@ test("live Codex sends only visible text deltas of the active turn and one compl
   expect(events.map(e=>[e.$,e.text])).toEqual([["Delta","hello"],["Delta"," world"],["Entry","hello world"]]);
 });
 
-const minute = 60_000;
-test("a subscription survives an hour of tool work, then releases its timer", async () => {
+test("silence during work and approval never expires a call", async () => {
   jest.useFakeTimers();
   try {
-    const proc = { kill() {}, exited: Promise.resolve(0) };
+    const exit = Promise.withResolvers<number>();
+    const proc = { kill() { exit.resolve(0); }, exited: exit.promise };
     const seen: Event[] = [];
     const result = await runSubscription(proc, new AbortController().signal, e => seen.push(e), async emit => {
-      for (const kind of ["tool", "echo", "tool", "echo"] as const) {
-        jest.advanceTimersByTime(16 * minute);
+      for (const kind of ["tool", "echo"] as const) {
+        expect(jest.getTimerCount()).toBe(0);
+        jest.advanceTimersByTime(24 * 3600_000);
         emit({ $: "Entry", kind, text: kind });
       }
-      jest.advanceTimersByTime(19 * minute);
-      emit({ $: "Delta", kind: "unii", text: "done" });
-      jest.advanceTimersByTime(19 * minute);
       return "done";
     });
     expect(result).toBe("done");
-    expect(seen).toHaveLength(5);
+    expect(seen).toHaveLength(2);
     expect(jest.getTimerCount()).toBe(0);
   } finally { jest.useRealTimers(); }
 });
 
-test("only current Codex work extends the deadline, without exposing private text", async () => {
+test("exit drains a buffered answer and never waits on inherited stdout", async () => {
+  const { AskAI } = await import("./AskAI.ts");
+  for (const completed of [false, true]) {
+    const frames = completed ? [
+      {type:"item.completed",item:{type:"agent_message",text:"saved"}},
+      {type:"turn.completed"}
+    ].map(x=>JSON.stringify(x)).join("\n")+"\n" : "";
+    const proc = Bun.spawn(["sh","-c",'printf %s "$1"; cat & exit 0', "fixture", frames],
+      { stdin:"pipe", stdout:"pipe", stderr:"ignore" });
+    await proc.exited;
+    const answer = runSubscription(proc,new AbortController().signal,()=>{},(emit, signal) =>
+      codex(AskAI.lines(proc.stdout,signal),emit));
+    if (completed) expect(await answer).toBe("saved");
+    else await expect(answer).rejects.toThrow(/exited|stopped/);
+  }
+});
+
+test("a confirmed exit cancels a held pipe and fences late output", async () => {
+  const { AskAI } = await import("./AskAI.ts");
+  const exit = Promise.withResolvers<number>();
+  let closed = false;
+  const stream = new ReadableStream<Uint8Array>({cancel(){closed=true;}});
+  const result = runSubscription({exited:exit.promise,kill(){}},new AbortController().signal,
+    () => { throw Error("unexpected output"); }, (emit,signal) => codex(AskAI.lines(stream,signal),emit));
+  exit.resolve(7);
+  await expect(result).rejects.toThrow("exit 7");
+  expect(closed).toBe(true);
+});
+
+test("thread closure fails only the matching Codex session, preserving an unacknowledged steer", async () => {
   const { liveCodex } = await import("./CodexLive.ts");
-  jest.useFakeTimers();
-  try {
-    const proc = { kill() {}, exited: Promise.resolve(0) };
-    const seen: Event[] = [];
-    const inbox = { pending: [{ text: "more", imgs: [] }], notify: () => {} };
-    async function* events() {
-      yield* lines({id:1,result:{}}, {id:2,result:{thread:{id:"t"},sandbox:{type:"readOnly",networkAccess:false},approvalPolicy:"never"}},
-        {id:3,result:{turn:{id:"active"}}});
-      jest.advanceTimersByTime(18 * minute);
-      yield JSON.stringify({id:4,result:{turnId:"active"}});
-      jest.advanceTimersByTime(18 * minute);
-      yield JSON.stringify({method:"item/reasoning/textDelta",params:{threadId:"t",turnId:"active",delta:"hidden"}});
-      jest.advanceTimersByTime(18 * minute);
-      yield JSON.stringify({method:"item/mcpToolCall/progress",params:{threadId:"t",turnId:"active",message:"working"}});
-      jest.advanceTimersByTime(18 * minute);
-      yield JSON.stringify({method:"item/agentMessage/delta",params:{threadId:"t",turnId:"active",delta:"visible"}});
-      jest.advanceTimersByTime(18 * minute);
-      yield JSON.stringify({method:"item/reasoning/textDelta",params:{threadId:"t",turnId:"old",delta:"ignored"}});
-      yield JSON.stringify({method:"thread/status/changed",params:{threadId:"t"}});
-      jest.advanceTimersByTime(2 * minute);
-      await new Promise(() => {});
-    }
-    const result = runSubscription(proc, new AbortController().signal, e => seen.push(e),
-      (emit, progress) => liveCodex(events(), () => {}, "/tmp", {...ask,...pick}, "start", inbox, emit, undefined, progress));
-    await expect(result).rejects.toThrow("No model or tool progress for 20 minutes");
-    expect(seen.map(e => e.text)).toEqual(["visible"]);
-    expect(inbox.pending).toHaveLength(0);
-    expect(jest.getTimerCount()).toBe(0);
-  } finally { jest.useRealTimers(); }
+  const inbox = { pending: [{ text: "more", imgs: [] }], notify: () => {} };
+  const input = lines({id:1,result:{}}, {id:2,result:{thread:{id:"t"},sandbox:{type:"readOnly",networkAccess:false},approvalPolicy:"never"}},
+    {id:3,result:{turn:{id:"active"}}},
+    {method:"thread/closed",params:{threadId:"other"}},
+    {method:"thread/status/changed",params:{threadId:"t",status:{type:"idle"}}},
+    {method:"thread/closed",params:{threadId:"t"}});
+  await expect(liveCodex(input,()=>{},"/tmp",{...ask,...pick},"start",inbox,()=>{})).rejects.toThrow("closed the active thread");
+  expect(inbox.pending).toHaveLength(1);
 });
 
 test("Stop releases a stalled reader and escalates only if the CLI ignores termination", async () => {

@@ -33,10 +33,12 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
       const live = ask.liveSteering && process.env.UNII_MANAGED_HOST === "1" && liveCommand(config);
       if (live && inbox) {
         const proc = Bun.spawn(live, { ...options, stdin:"pipe" });
-        return await runSubscription(proc, stop, on, (emit, progress) => liveCodex(AskAI.lines(proc.stdout), msg => {
-          proc.stdin.write(JSON.stringify(msg) + "\n");
-          proc.stdin.flush();
-        }, cwd, ask, text, inbox, emit, usage, progress));
+        return await runSubscription(proc, stop, on, (emit, signal, fail) =>
+          liveCodex(AskAI.lines(proc.stdout, signal), msg => {
+            signal.throwIfAborted();
+            proc.stdin.write(JSON.stringify(msg) + "\n");
+            void Promise.resolve(proc.stdin.flush()).catch(fail);
+          }, cwd, ask, text, inbox, emit, usage, signal, fail));
       }
       const args = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "--skip-git-repo-check",
         "--sandbox", "read-only", ...config, "-m", ask.model];
@@ -46,7 +48,7 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
         args.push("--image", file);
       }
       const proc = Bun.spawn([...args, "-"], { ...options, stdin: new Blob([text]) });
-      return await runSubscription(proc, stop, on, emit => codex(AskAI.lines(proc.stdout), emit, usage));
+      return await runSubscription(proc, stop, on, (emit, signal) => codex(AskAI.lines(proc.stdout, signal), emit, usage));
     }
     const proc = Bun.spawn(["agy", "acp", "--sandbox", "--disable-telemetry", "--include-default-customizations=false"],
       { ...options, stdin: "pipe" });
@@ -54,44 +56,46 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
       proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
       await proc.stdin.flush();
     };
-    return await runSubscription(proc, stop, on, emit => antigravity(AskAI.lines(proc.stdout), send, cwd, ask, text, emit, usage));
+    return await runSubscription(proc, stop, on, (emit, signal) => antigravity(AskAI.lines(proc.stdout, signal), send, cwd, ask, text, emit, usage));
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }
 
-// A long tool loop can keep making progress for hours. Measure silence
-// per call. Transport traffic and unacknowledged input do not extend it.
-const IDLE_MINUTES = 20;
+// A quiet turn is indistinguishable from a slow one. Only the protocol,
+// transport, owned child process or explicit cancellation can end it.
 export async function runSubscription(
   proc: Pick<Bun.Subprocess, "kill" | "exited">, stop: AbortSignal, on: Emit,
-  read: (emit: Emit, progress: () => void) => Promise<string>,
+  read: (emit: Emit, signal: AbortSignal, fail: (reason: unknown) => void) => Promise<string>,
 ) {
-  const idle = new AbortController();
-  const signal = AbortSignal.any([stop, idle.signal]);
-  const timer = setTimeout(() => idle.abort(new Error(
-    "No model or tool progress for " + IDLE_MINUTES + " minutes"
-  )), IDLE_MINUTES * 60_000);
-  const progress = () => { if (!signal.aborted) timer.refresh(); };
-  const emit: Emit = event => {
-    signal.throwIfAborted();
-    if (event.$ === "Entry" || event.text) progress();
-    on(event);
-  };
-  // A CLI can ignore SIGTERM or leave its output pipe open. Bound shutdown
-  // separately so Stop and an actual stall both release the ACP prompt.
+  const life = new AbortController();
+  const fail = (reason: unknown) => life.abort(reason);
+  const signal = AbortSignal.any([stop, life.signal]);
   const interrupted = Promise.withResolvers<never>();
   const interrupt = () => interrupted.reject(signal.reason);
   signal.addEventListener("abort", interrupt, { once: true });
+  // Exit and stdout readiness are separate notifications. Let queued pipe
+  // reads drain first, but never wait for EOF from an inheriting descendant.
+  let drain: ReturnType<typeof setImmediate> | undefined;
+  void proc.exited.then(code => {
+    if (!signal.aborted) drain = setImmediate(() =>
+      fail(Error("Model process exited before a final response (exit " + code + ").")));
+  }, fail);
   try {
     signal.throwIfAborted();
-    const answer = await Promise.race([read(emit, progress), interrupted.promise]);
+    const response = read(event => {
+      signal.throwIfAborted();
+      on(event);
+    }, signal, fail);
+    const answer = await Promise.race([response, interrupted.promise]);
     signal.throwIfAborted();
     if (!answer.trim()) throw Error("The model returned an empty reply.");
     return answer;
   } finally {
-    clearTimeout(timer);
+    if (drain) clearImmediate(drain);
     signal.removeEventListener("abort", interrupt);
+    life.abort();
+    // Escalation is only for reaping a CLI after the turn has ended.
     proc.kill();
     const force = setTimeout(() => proc.kill("SIGKILL"), 2000);
     try { await proc.exited; }

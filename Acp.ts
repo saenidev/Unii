@@ -79,6 +79,19 @@ export class Session {
   wrote = false;
   memoryTool?: string;
   failure = "";
+  private started = 0;
+  private last = 0;
+  private activity = "";
+
+  workStatus() {
+    if (!this.active || !this.started) return "";
+    const now = performance.now();
+    const since = (time: number) => Math.floor((now - time) / 1000) + "s";
+    const pending = (this.chat?.call?.pendingInput?.() ?? 0) + (this.chat?.wait.length ?? 0);
+    return "\n\nTurn open " + since(this.started) + " · last event " + since(this.last) +
+      " ago (" + this.activity + ") · workspace requests " + this.jobs.size +
+      " · pending input " + pending;
+  }
   jobs = new Map<string, AbortController>();
   constructor(readonly id: string, readonly cwd: string, readonly api: Provider, servers: HostServer[], readonly remote = false, readonly clientHome?: string, readonly mac = process.platform === "darwin", readonly clientTools = false) {
     this.host = new HostTools(servers, cwd, (title, input, signal, discovery) => this.allow(title, input, discovery ? "read" : "other", signal));
@@ -117,6 +130,13 @@ export class Session {
   // Codex also sends complete messages without preceding deltas.
   observe = (msg: Server) => {
     if (!this.active || this.cancelled) return;
+    if ((msg.$ === "entry" || msg.$ === "delta") && !msg.agent) {
+      const kind = msg.kind;
+      if (kind === "tool" || kind === "echo" || kind === "unii") {
+        this.last = performance.now();
+        this.activity = kind === "tool" ? "tool request" : kind === "echo" ? "tool result" : "assistant output";
+      }
+    }
     if (msg.$ === "state") {
       for (const agent of msg.agents) {
         if (this.agentTools.has(agent)) continue;
@@ -292,6 +312,8 @@ export class Session {
     if (this.active) throw Error("This session is already running.");
     const chat = this.open();
     this.active = true;
+    this.started = this.last = performance.now();
+    this.activity = "prompt received";
     this.failure = "";
     this.streamed = this.wrote = false;
     this.memoryTool = undefined;
@@ -379,7 +401,7 @@ export class Session {
       }
       this.ready = undefined;
       await Disk.synced();
-      checkpoint(chat.mem.dir, "turn", this.id, this.disconnected ? "interrupted" : this.failure && !this.cancelled ? "failed" : "complete", anchor, chat.project);
+      checkpoint(chat.mem.dir, "turn", this.id, this.disconnected || this.cancelled ? "interrupted" : this.failure ? "failed" : "complete", anchor, chat.project);
       if (this.cancelled) return { stopReason: "cancelled" };
       if (this.failure) throw Error(this.failure);
       return { stopReason: "end_turn" };

@@ -19,22 +19,34 @@ function clip_pages(str) {
   } while (at < str.length);
   return pages;
 }
-async function* stream_lines(stream) {
+async function* stream_lines(stream, signal) {
   const reader = stream.getReader();
-  const decoder = new TextDecoder;
-  let rest = "";
-  for (let got = await reader.read();!got.done; got = await reader.read()) {
-    const value = decoder.decode(got.value, { stream: true });
-    const nl = value.lastIndexOf(`
+  const cancel = () => {
+    reader.cancel().catch(() => {});
+  };
+  if (signal?.aborted)
+    cancel();
+  else
+    signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const decoder = new TextDecoder;
+    let rest = "";
+    for (let got = await reader.read();!got.done; got = await reader.read()) {
+      const value = decoder.decode(got.value, { stream: true });
+      const nl = value.lastIndexOf(`
 `);
-    if (nl >= 0) {
-      yield (rest + value.slice(0, nl)).split(`
+      if (nl >= 0) {
+        yield (rest + value.slice(0, nl)).split(`
 `);
-      rest = "";
+        rest = "";
+      }
+      rest += value.slice(nl + 1);
     }
-    rest += value.slice(nl + 1);
+    yield [rest + decoder.decode()];
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    reader.releaseLock();
   }
-  yield [rest + decoder.decode()];
 }
 
 // Import.ts

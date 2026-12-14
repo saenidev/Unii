@@ -128,6 +128,7 @@ export type End = {
 
 // one try at a vendor
 export type Try = {
+  pendingInput?: () => number;
   send : (say: Say) => void;
   stop : () => void;
   done : Promise<End>;
@@ -175,6 +176,7 @@ export namespace AskAI {
     const [out, feed] = AskAI.tie(on, ask.bill, send, stop);
     const tie = { ...ask, bill: feed.bill };
     let call = AskAI.start(tie, feed.on);
+    out.pendingInput = () => call.pendingInput?.() ?? 0;
     const run = async (): Promise<End> => {
       let end = await call.done;
       for (;;) {
@@ -290,8 +292,8 @@ export namespace AskAI {
   }
 
   // the non-empty lines of a byte stream
-  export async function* lines(stream: ReadableStream<Uint8Array>) {
-    for await (const lines of stream_lines(stream)) {
+  export async function* lines(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+    for await (const lines of stream_lines(stream, signal)) {
       yield* lines.map((line) => line.trim()).filter((line) => line !== "");
     }
   }

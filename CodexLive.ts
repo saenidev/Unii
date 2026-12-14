@@ -71,7 +71,8 @@ export async function liveCodex(
   inbox: Inbox,
   on: (event: Event) => void,
   usage?: (sample: Totals) => void,
-  progress?: () => void,
+  signal?: AbortSignal,
+  fail?: (reason: unknown) => void,
 ) {
   let threadId = "",
     turnId = "",
@@ -81,7 +82,7 @@ export async function liveCodex(
     closed = false;
   let tokens: Totals | undefined;
   const pump = () => {
-    if (closed || !turnId || pending || !inbox.pending.length) return;
+    if (signal?.aborted || closed || !turnId || pending || !inbox.pending.length) return;
     pending = ++counter;
     try {
       send({
@@ -93,14 +94,16 @@ export async function liveCodex(
           input: input(inbox.pending[0]),
         },
       });
-    } catch {
+    } catch (error) {
       closed = true;
+      fail?.(error);
     }
   };
   inbox.notify = pump;
   try {
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "unii", version: "1" } } });
     for await (const line of lines) {
+      signal?.throwIfAborted();
       const { id, method, params: p, result, error } = JSON.parse(line);
       if (method && id != null) {
         send({ id, error: { code: -32601, message: "Unsupported request" } });
@@ -114,7 +117,6 @@ export async function liveCodex(
             closed = true;
             continue;
           }
-          progress?.();
           inbox.pending.shift();
           pending = 0;
           pump();
@@ -152,12 +154,8 @@ export async function liveCodex(
         continue;
       }
       if (p?.threadId !== threadId) continue;
-      // Only count work on this turn. Never forward private deltas.
+      if (threadId && method === "thread/closed") throw Error("Codex closed the active thread.");
       if (p.turnId != null && p.turnId !== turnId) continue;
-      if (turnId && p.turnId === turnId) {
-        const reasoning = method === "item/reasoning/textDelta" || method === "item/reasoning/summaryTextDelta";
-        if ((reasoning && p.delta) || (method === "item/mcpToolCall/progress" && p.message)) progress?.();
-      }
       if (method === "thread/tokenUsage/updated") {
         const total = p.tokenUsage.total;
         tokens = providerTokens({ ...total, cached_input_tokens: total.cachedInputTokens });

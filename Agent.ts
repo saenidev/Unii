@@ -183,7 +183,7 @@ export namespace Agent {
         inputBytes: ask.blocks.reduce((n,b) => n + Buffer.byteLength(b.text), Buffer.byteLength(ask.system)) });
       return end;
     })();
-    return { send, stop, done };
+    return { send, stop, done, pendingInput: () => run.sent.length };
   }
 
   export async function loop<S>(wire: Wire<S>, run: Run): Promise<void> {

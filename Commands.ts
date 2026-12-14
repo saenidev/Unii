@@ -157,7 +157,7 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
     case "help": return say(help);
     case "status":
     case "account": return say("**Unii** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +
-      "\n\nGoal: " + (Chat.goal(chat) ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") +
+      "\n\nGoal: " + (Chat.goal(chat) ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") + s.workStatus() +
       "\n\nOther active T3 turns: " + Math.max(0, root.sessions.size - 1) +
       "\n\nImport: " + (root.batch ? (mem.hold[1] || "summarizing") : "idle") + " · [Account](" + config.SITE + "/account)");
     case "web": return say("[Open this account in Unii](" + config.SITE + "). Use the local sign-in script if prompted.");

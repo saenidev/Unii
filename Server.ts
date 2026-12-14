@@ -646,6 +646,13 @@ export namespace Chat {
     chat.call = null;
     Chat.unanswered(chat, null);
     Chat.live(chat, null, []);
+    // A failed transport might have lost the ACK after executing an action.
+    // T3 already recorded the messages. Leave recovery to the user.
+    if (!end.ok && chat.tools.turn && !halt.signal.aborted) {
+      Chat.failed(chat, end.text + (end.left.length || chat.wait.length
+        ? " Pending input saved. Check the last result before resuming with /unii recover resume turn" : ""));
+      return false;
+    }
     chat.wait.unshift(...chat.sent.slice(chat.sent.length - end.left.length));
     if (!end.ok && !halt.signal.aborted) {
       Chat.failed(chat, end.text);

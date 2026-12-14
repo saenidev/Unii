@@ -161,11 +161,14 @@ test("steering preserves the active turn and its pending tool, Stop still aborts
   expect(stopped).toBe(false);
   expect(pending.signal.aborted).toBe(false);
   expect(s.chat!.sent.length).toBe(3);
+  const dir = s.chat!.mem.dir;
   await api.handle("session/cancel", {sessionId});
   expect((await work).fail).toBe(true);
   expect(stopped).toBe(true);
   expect(pending.signal.aborted).toBe(true);
   expect(await turn).toEqual({stopReason:"cancelled"});
+  const { checkpoints } = await import("./Recovery.ts");
+  expect(checkpoints(dir).find(r=>r.session===sessionId)?.state).toBe("interrupted");
   await expect(steer("late")).rejects.toThrow("no active");
 });
 
@@ -229,4 +232,38 @@ test("only a T3 relay with background lifecycle support offers tracked shell job
     session.detach();
     expect(chat.tools.backgroundCommands).toBe(false);
   }
+});
+
+test("failed T3 call preserves pending input without starting another prompt", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let attempts = 0;
+  AskAI.ask = (ask, on) => {
+    if (!ask.liveSteering) {
+      const [call, feed] = AskAI.tie(on, undefined, () => {}, () => {});
+      feed.end({ok:true,text:"fixture summary",left:[]});
+      return call;
+    }
+    attempts++;
+    const left: import("./AskAI.ts").Say[] = [];
+    const [call, feed] = AskAI.tie(on, undefined, say => left.push(say), () => {});
+    call.pendingInput = () => left.length;
+    started.resolve();
+    void finish.promise.then(() => feed.end({ok:false, text:"lost connection", left}));
+    return call;
+  };
+  const s = await create();
+  const sessionId = s.id;
+  const prompt = api.handle("session/prompt", {sessionId,prompt:[{type:"text",text:"begin"}]});
+  await started.promise;
+  await s.steer("apply once");
+  await s.steer("/unii status");
+  expect(JSON.stringify(sent)).toContain("pending input 1");
+  const mem = s.chat!.mem;
+  finish.resolve();
+  await expect(prompt).rejects.toThrow("Pending input saved");
+  expect(attempts).toBe(1);
+  expect(s.active).toBe(false);
+  const {checkpoints} = await import("./Recovery.ts");
+  expect(checkpoints(mem.dir).find(row=>row.session===sessionId)?.state).toBe("failed");
 });

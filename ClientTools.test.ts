@@ -204,3 +204,14 @@ test("MCP approval leaves the row running until the actual server result", async
   expect(events.flatMap(m => m.params.update?.status ?? [])).toEqual(["pending", "in_progress", "failed"]);
   await client.close();
 });
+
+test("prompt loss closes pending approval once without starting a background job", async () => {
+  const s = shellSession("approval");
+  const work = s.request("touch forbidden", "test");
+  s.client.finish(1);
+  await expect(work).rejects.toThrow();
+  expect(s.reply()).toBe(false);
+  expect(s.events.map(e => e.status)).toEqual(["pending", "failed"]);
+  expect(fs.existsSync(join(s.cwd, "forbidden"))).toBe(false);
+  await s.client.close();
+});

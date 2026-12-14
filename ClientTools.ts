@@ -36,7 +36,11 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   const tool = toolCall(toolCallId, job);
   if (background) tool.title = background.label;
   update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
-  const allowed = await permit(tool);
+  const cancelled = () => update(output(toolCallId, "failed", "Cancelled."));
+  signal.addEventListener("abort", cancelled, { once: true });
+  let allowed: boolean;
+  try { allowed = await permit(tool); }
+  finally { signal.removeEventListener("abort", cancelled); }
   signal.throwIfAborted();
   if (!allowed) {
     const text = "Operation declined by T3 Code.";
@@ -64,9 +68,12 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
     void run();
     return { text: "Started in T3: " + background.label + ". Still running. Output and exit status appear on the command.", fail: false };
   }
-  const out = await run();
-  signal.throwIfAborted();
-  return out;
+  signal.addEventListener("abort", cancelled, { once: true });
+  try {
+    const out = await run();
+    signal.throwIfAborted();
+    return out;
+  } finally { signal.removeEventListener("abort", cancelled); }
 }
 
 export class ClientTools {
