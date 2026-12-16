@@ -9,7 +9,8 @@
   <a href="#how-memory-works">Memory</a> ·
   <a href="T3.md">T3 Code</a> ·
   <a href="HOSTING.md">Hosting &amp; MCP</a> ·
-  <a href="HARNESS.md">Commands</a>
+  <a href="HARNESS.md">Commands</a> ·
+  <a href="#feature-credits">Credits</a>
 </p>
 
 <p align="center">
@@ -18,7 +19,7 @@
   <a href="HOSTING.md"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-b5b8ff?style=flat-square&amp;labelColor=192338"></a>
 </p>
 
-Unii is based on [UniiChat](https://github.com/VictorTaelin/uniichat) and [OptMem](https://github.com/VictorTaelin/OptMem), both by [Victor Taelin](https://github.com/VictorTaelin).
+I built Unii on [Victor Taelin](https://github.com/VictorTaelin)’s [UniiChat](https://github.com/VictorTaelin/uniichat), drawing on his [OptMem](https://github.com/VictorTaelin/OptMem) project. Victor built the continuous chat and its memory tree. I extended that same memory across parallel T3 Code threads and external agents. [See the feature credits ↓](#feature-credits)
 
 Decide how exports should handle time zones in a browser chat. A week later, open a fresh T3 thread and ask, *“Why did we choose UTC?”* Unii can find the discussion, open the original exchange, and use it while you work on the exporter.
 
@@ -90,9 +91,21 @@ This runs TypeScript checks, isolated tests, the web build, and the compiled cli
 
 For a bug report, include your OS, Bun version, client, and a minimal reproduction with synthetic data. Keep transcripts, credentials, and account logs out of public issues.
 
-## Origins and license
+## Feature credits
 
-This fork adds the T3 Code provider, shared memory connector, and controls for parallel sessions and recovery. [Watch the original announcement](https://x.com/VictorTaelin/status/2108200878553588091).
+[Victor Taelin](https://github.com/VictorTaelin)’s [original UniiChat commit](https://github.com/saenidev/Unii/tree/0500bf6a8ea4bf0ce047488562022b1b6532cc30) is the starting point for this fork. Here’s what I ([saenidev](https://github.com/saenidev)) added to it.
+
+| Area | Victor’s work | What I added in Unii |
+| --- | --- | --- |
+| Memory | UniiChat builds a binary tree of summaries in the background. The agent can zoom from a 128 KB view back to any original message. | [Memory controls](HARNESS.md) to pin, correct, supersede, hide, and restore entries, plus project-aware recall. |
+| External agents | [OptMem](https://github.com/VictorTaelin/OptMem) gives agents a standalone memory log with `wake`, `note`, `recall`, and `zoom`. | A [migration tool](MigrateMemory.ts) for existing OptMem notes and an [MCP server](HOSTING.md#tool-surface) so other agents can work with the same Unii account. |
+| Clients | One continuous conversation shared live between the browser and terminal, with Claude and ChatGPT history imports. | A [T3 Code provider](T3.md) that lets multiple threads run concurrently and contribute to the same memory tree. |
+| Models | A self-hosted server with Anthropic and OpenAI API support. | [Subscription access](T3.md#models-and-controls) through Codex, Claude, and Antigravity, with login checks and usage reports. |
+| Tools and delegation | Shell, file editing, Mac screen control, and background subagents. | [Native T3 workers](T3.md#native-t3-workers), local tool approvals, live steering, and [recovery for interrupted work](HARNESS.md#reconnect-and-recover). |
+
+[Watch Victor’s original announcement](https://x.com/VictorTaelin/status/2108200878553588091) · [Explore my T3 Code fork](https://github.com/saenidev/t3code)
+
+## License
 
 Much of this code was written and reviewed by AI agents. Review device permissions before granting access to your shell, files, or screen.
 
