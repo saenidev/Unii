@@ -52,6 +52,9 @@ export class MemoryRules {
     }
   }
 
+  // Include corrections even if two edits share a timestamp.
+  fingerprint() { return createHash("sha256").update(JSON.stringify([...this.rules])).digest("hex"); }
+
   get size() { return this.rules.size; }
   get(id: number) { return this.rules.get(id); }
   hidden(id: number) { const r = this.get(id); return !!r?.hidden || r?.replacement !== undefined; }

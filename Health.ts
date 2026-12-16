@@ -1,3 +1,4 @@
+import { antigravityId } from "./Pick.ts";
 // Read-only diagnostics. Use the currently signed-in CLI or the configured
 // loopback proxy. Return only allowlisted health fields across the relay.
 import { stream_lines } from "./Clip.ts";
@@ -159,7 +160,7 @@ async function catalog(vendor: Vendor, local: Local): Promise<Catalog> {
 }
 
 export function assess(pick: Pick, model: Model, c: Catalog): Health {
-  const id = pick.vendor === "antigravity" ? model.id + "-" + pick.effort : model.id;
+  const id = pick.vendor === "antigravity" ? antigravityId(model.id, pick.effort) : model.id;
   const group = pick.vendor === "antigravity" ? (id.startsWith("gemini") ? "gemini" : "3p") : "default";
   const windows = c.groups?.[group] ?? [];
   let state = c.state;

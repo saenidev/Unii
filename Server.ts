@@ -131,7 +131,9 @@ type Chat = {
   parent?: Chat;
   sessions: Map<string, Chat>;
   observe?: (event: Out) => void;
+  context?: (used: number, size: number) => void;
   // Runtime instructions belong to the current T3 view, never the memory tree.
+  codex?: import("./WarmCodex.ts").WarmCodex;
   clientContext?: string;
   project?: string;
 };
@@ -627,11 +629,26 @@ export namespace Chat {
     chat.eye = Chat.eye(mem, from);
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const bill = mem.pay?.("chat", String(msgs[0].id));
+    const clientBlock = chat.clientContext ? { text: chat.clientContext + "\n\n", mark: false } : undefined;
     const blocks = [...view, Tools.devices(chat.tools), Tools.at_work(chat.tools),
       ...focusBlock(mem, text, { project: chat.project, thread: viewForTurn?.session, before: from, visible: viewForTurn?.visible }),
-      ...(chat.clientContext ? [{ text: chat.clientContext + "\n\n", mark: false }] : []),
+      ...(clientBlock ? [clientBlock] : []),
       { text: HEAD + text, mark: true }];
-    const ask = { ...Chat.share(chat), liveSteering: !!viewForTurn, searches: SEARCHES, server, blocks, imgs, bill };
+    const share = Chat.share(chat);
+    const native = !!viewForTurn && chat.tools.nativeHarness;
+    // Keep the memory view and account rules. Compaction and the named
+    // device workspace instructions belong to the managed runner.
+    if (native) share.system = Tools.system(MASTER.split("\nThe user's computers that have unii open now")[0]);
+    if (native || share.vendor !== "codex") chat.codex?.close();
+    const profile = viewForTurn && (native || (chat.codex && share.vendor === "codex")) ? {
+      view: view.length, context: clientBlock ? blocks.indexOf(clientBlock) : -1,
+      scope: Bun.SHA256.hash(JSON.stringify([mem.dir, mem.rules.fingerprint(), chat.project, chat.clientContext, Tools.list(chat.tools, "main")]), "hex"),
+    } : undefined;
+    const warm = !native && chat.codex && profile ? {
+      ...profile, session: chat.codex,
+      bind: (key: string) => Tools.bindCodex(chat.tools, key),
+    } : undefined;
+    const ask = { ...share, warm, nativeHarness: native && profile ? {...profile, computer: Tools.list(chat.tools, "main").some(t => t.name === "computer")} : undefined, liveSteering: !!viewForTurn, searches: SEARCHES, server, blocks, imgs, bill };
     chat.model = chat.pick.model;
     chat.asked = true;
     chat.open = 0;
@@ -731,6 +748,10 @@ export namespace Chat {
 
   // a message the call took was logged as it came
   export function on(chat: Chat, agent: Agent | null, ev: Event): void {
+    if (ev.$ === "Context") {
+      if (!agent) chat.context?.(ev.used, ev.size);
+      return;
+    }
     const at = agent ?? chat;
     const name = agent?.name;
     if (agent === null) {

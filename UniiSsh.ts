@@ -1,5 +1,6 @@
 // A private OpenSSH multiplex socket reuses authentication between local Unii
 // processes. Each ACP launcher still has its own session, tools and approvals.
+import { accountSocket } from "./Note.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -49,4 +50,13 @@ export async function shareStartup(opening: { dir: string; key: string } | null)
       await Bun.sleep(40);
     }
   }
+}
+
+// An existing OpenSSH master can carry the ACP socket itself. Bind this
+// optional path to the configured host and the launcher's default account.
+export function remoteSocket(host: string, setting: string) {
+  const [alias, home, ...extra] = setting.trim().split(/\s+/);
+  if (alias !== host || extra.length || !home || !/^\/[A-Za-z0-9_./-]+$/.test(home) ||
+      home.split("/").includes("..")) return;
+  return accountSocket(join(home, ".unii"), "local@unii.invalid");
 }

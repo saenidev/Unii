@@ -2,12 +2,18 @@
 // request with the exact action. Only T3's matching allow-once reply releases
 // that action, in the current session and turn. No permission is cached.
 import { Machine, type Job } from "./Machine.ts";
+import { piBuilder } from "./PiBuilder.ts";
 import { redact } from "./Privacy.ts";
 import { HostTools, type HostServer } from "./Mcp.ts";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { existsSync } from "node:fs";
+import type { Event } from "./AskAI.ts";
 import type { Out } from "./Agent.ts";
 
 export function toolCall(id: string, job: Job) {
   const { name, input } = job;
+  if (name === "pi_builder") return { toolCallId:id, kind:"other", title:"Pi Builder · Opus 5.5", rawInput:input, locations:[] };
   const kind = name === "shell" ? "execute" : name === "read" ? "read" : name === "computer" ? "other" : "edit";
   const files = name === "edit" ? (input.edits ?? []).map((e: any) => e.path) : [input.path];
   const locations = files.filter((p: unknown) => typeof p === "string").map((path: string) => ({ path }));
@@ -31,7 +37,7 @@ function output(toolCallId: string, status: "in_progress" | "completed" | "faile
 export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   update: (event: object) => void, permit: (tool: object) => Promise<boolean>,
   execute: (progress: (text: string) => void) => Promise<Out>,
-  background?: { signal: AbortSignal; label: string; start: () => void; end: () => void }) {
+  background?: { signal: AbortSignal; label: string; start: () => void; end: (out:Out) => void }) {
   const toolCallId = background ? "unii-background:" + id : id;
   const tool = toolCall(toolCallId, job);
   if (background) tool.title = background.label;
@@ -59,8 +65,10 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
       raw = { text: String(error), fail: true };
     }
     const out = { ...raw, text: redact(raw.text) };
-    background?.end();
-    if (!execution.aborted) update(output(toolCallId, out.fail ? "failed" : "completed", out.text));
+    if (!execution.aborted) {
+      update(output(toolCallId, out.fail ? "failed" : "completed", out.text));
+      background?.end(out);
+    }
     return out;
   };
   if (background) {
@@ -76,24 +84,47 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   } finally { signal.removeEventListener("abort", cancelled); }
 }
 
+// Keep the approval and its result on the same row, even when concurrent
+// requests share a turn signal. Each call gets a fresh permission request.
+export function mcpApproval(update: (event: object) => void, permission: (tool: object, signal: AbortSignal) => Promise<boolean>) {
+  return async (title: string, rawInput: object, signal: AbortSignal, discovery: boolean) => {
+    const toolCallId = crypto.randomUUID();
+    const tool = { toolCallId, title, rawInput, kind: discovery ? "read" : "other" };
+    const status = (status: string) => update({ sessionUpdate: "tool_call_update", toolCallId, status });
+    update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
+    let allowed = false;
+    try { allowed = await permission(tool, signal); }
+    finally { status(allowed ? "in_progress" : "failed"); }
+    if (!allowed) return false;
+    return (out: Out) => status(out.fail || signal.aborted ? "failed" : "completed");
+  };
+}
+
+// Run the user's installed command guard locally, independent of the
+// provider's hook loader. Its response is never interpreted as an approval.
+export function guardCommand(command:string, cwd:string, bin = join(homedir(),".local/bin/dcg")) {
+  if (!existsSync(bin)) return true;
+  const {HOME, USER, PATH, TMPDIR} = process.env;
+  const check = Bun.spawnSync([bin],{cwd,env:{HOME, USER, PATH, TMPDIR, DCG_FAIL_CLOSED:"1"},
+    stdin:Buffer.from(JSON.stringify({tool_name:"Bash",tool_input:{command},cwd})+"\n"),
+    stdout:"pipe",stderr:"ignore",timeout:3000});
+  if (check.exitCode !== 0) return false;
+  const text = check.stdout.toString().trim();
+  if (!text) return true;
+  try {return JSON.parse(text)?.hookSpecificOutput?.permissionDecision === "allow";}
+  catch {return false;}
+}
+
 export class ClientTools {
   private pending = new Map<string, (allowed: boolean) => void>();
   private prompts = new Set<number | string>();
   private turn?: AbortController;
   private host: HostTools;
   private running = new Map<string, AbortController>();
-  private mcpTools = new WeakMap<AbortSignal, string>();
 
-  constructor(private sessionId: string, private cwd: string, servers: HostServer[], private send: (msg: object) => void, private backgroundCommands = false) {
-    this.host = new HostTools(servers, cwd, async (title, rawInput, signal, discovery) => {
-      const toolCallId = crypto.randomUUID();
-      const tool = { toolCallId, title, rawInput, kind: discovery ? "read" : "other" };
-      this.update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
-      const allowed = await this.permission(tool, signal);
-      if (allowed) this.mcpTools.set(signal, toolCallId);
-      this.update({ sessionUpdate: "tool_call_update", toolCallId, status: allowed ? "in_progress" : "failed" });
-      return allowed;
-    });
+  constructor(private sessionId: string, private cwd: string, servers: HostServer[], private send: (msg: object) => void, private backgroundCommands = false,
+    private completed?: (token:string,out:Out) => void) {
+    this.host = new HostTools(servers, cwd, mcpApproval(event => this.update(event), (tool, signal) => this.permission(tool, signal)));
   }
 
   begin(id: number | string) {
@@ -148,39 +179,110 @@ export class ClientTools {
     return true;
   }
 
+  nativeTurn(abort: AbortSignal) {
+    if (!this.turn || !this.prompts.size) throw Error("No active T3 prompt.");
+    const signal = AbortSignal.any([abort, this.turn.signal]);
+    signal.throwIfAborted();
+    const tools = new Map<string,string>();
+    const refused = new Set<string>();
+    const permit = async (title: string, rawInput: object, kind = "other", itemId?: string) => {
+      const original = itemId ? tools.get(itemId) : undefined;
+      const toolCallId = original ?? crypto.randomUUID();
+      const input = rawInput as any;
+      const command = input.command ?? input.CommandLine;
+      const paths = kind === "edit" && Array.isArray(input.changes)
+        ? input.changes.map((c:any)=>c.path) : [input.file_path ?? input.path];
+      const locations = paths.filter((p:unknown)=>typeof p==="string").map((path:string)=>({path}));
+      const label = typeof command === "string" ? redact(command).slice(0,200) : title;
+      const tool = { toolCallId, title:label, rawInput, kind, locations };
+      if (!original) this.update({sessionUpdate:"tool_call", ...tool, status:"pending"});
+      if (typeof command === "string" && !guardCommand(command,this.cwd)) {
+        this.update(output(toolCallId,"failed","Local command guard declined the command."));
+        if (original) refused.add(original);
+        return false;
+      }
+      const allowed = await this.permission(tool, signal);
+      if (original && !allowed) refused.add(original);
+      this.update({sessionUpdate:"tool_call_update", toolCallId, status:allowed ? (original ? "in_progress" : "completed") : "failed"});
+      return allowed && !signal.aborted;
+    };
+    let streamed = false, wrote = false;
+    const display = (event: Event) => {
+      if (signal.aborted || event.$ === "Context") return;
+      if (event.kind === "unii") {
+        if (event.$ === "Entry" && event.commentary) {
+          // A public progress update should never be part of a copyable
+          // final answer, particularly for exact-format requests.
+          const toolCallId = crypto.randomUUID();
+          this.update({sessionUpdate:"tool_call", toolCallId, status:"completed", kind:"other",
+            title:redact(event.text).split("\n")[0].slice(0,200),
+            content:[{type:"content",content:{type:"text",text:redact(event.text)}}]});
+          return;
+        }
+        if (event.$ === "Delta" || !streamed) {
+          this.update({sessionUpdate:"agent_message_chunk", content:{type:"text", text:
+            (wrote && !streamed ? "\n\n" : "") + event.text}});
+          wrote = true;
+        }
+        streamed = event.$ === "Delta";
+      } else if (event.$ === "Entry" && event.of) {
+        if (event.kind === "tool" && !tools.has(event.of)) {
+          // Unii handles its own tool rows, including long-running jobs.
+          if (/^(zoom|date|spawn|tell|list_agents|stop_agent|mcp_list|mcp_call|pi_builder|computer|shell|read|write|edit) /.test(event.text)) return;
+          const toolCallId = crypto.randomUUID();
+          tools.set(event.of,toolCallId);
+          const kind = /^(Edit|Write|apply_patch) /.test(event.text) ? "edit" :
+            /^(Read|Grep|Glob|view_file) /.test(event.text) ? "read" : "other";
+          this.update({sessionUpdate:"tool_call", toolCallId, kind, status:"in_progress",
+            title:event.text.split("\n")[0].slice(0,200)});
+        } else if (event.kind === "echo") {
+          const id=tools.get(event.of);
+          if (!id) return;
+          tools.delete(event.of);
+          this.update(output(id, refused.delete(id) || /(?:^|\n)(?:exit [1-9]\d*|failed)$/.test(event.text) ? "failed" : "completed",event.text));
+        }
+      }
+    };
+    const finish = () => {
+      for (const id of tools.values()) this.update(output(id,"failed","Interrupted."));
+      tools.clear();
+    };
+    return { signal, permit, display, finish };
+  }
+
   async run(op: string, input: any, abort: AbortSignal) {
     if (!this.turn || !this.prompts.size) throw Error("No active T3 prompt.");
     const signal = AbortSignal.any([abort, this.turn.signal]);
     signal.throwIfAborted();
     if (op === "clientMcp" && (input.name === "mcp_call" || input.name === "mcp_list")) {
-      let status = "failed";
-      try {
-        const out = await this.host.call(input.name, input.args, signal);
-        if (!out.fail) status = "completed";
-        return out;
-      } finally {
-        const toolCallId = this.mcpTools.get(signal);
-        if (toolCallId && !signal.aborted) this.update({ sessionUpdate: "tool_call_update", toolCallId, status });
-      }
+      return this.host.call(input.name, input.args, signal);
     }
-    if (op !== "clientJob" || !["read", "edit", "write", "shell"].includes(input.job?.name))
+    if (op !== "clientJob" || !["read", "edit", "write", "shell", "pi_builder"].includes(input.job?.name))
       throw Error("Unsupported client operation.");
     const { id, job } = input;
-    const label = job.name === "shell" ? job.input.background : undefined;
+    const builder = job.name === "pi_builder";
+    const label = job.name === "shell" || builder ? job.input.background : undefined;
     if (label !== undefined && (!this.backgroundCommands || typeof label !== "string" ||
       !label.trim() || label.length > 100 || /[\r\n]/.test(label))) {
       throw Error("T3 background commands require a supported launcher and a short label.");
     }
     // Approval belongs to this turn. Only an approved background process
     // transfers to the session, so ordinary prompt completion cannot kill it.
+    if (input.token && (!label || !this.completed)) throw Error("Unsupported completion event.");
     const controller = label ? new AbortController() : undefined;
-    return workspaceJob(id, job, signal,
+    const execution = controller?.signal ?? signal;
+    const result = await workspaceJob(id, job, signal,
       event => this.update(event), tool => this.permission(tool, signal),
-      progress => Machine.run({ ...job, cwd: "." }, this.cwd, controller?.signal ?? signal, progress),
+      progress => builder ? piBuilder(this.cwd, job.input.task, execution,
+        tool => this.permission(tool, execution), progress)
+        : Machine.run({ ...job, cwd: "." }, this.cwd, execution, progress),
       controller ? {
         signal: controller.signal, label: label.trim(),
         start: () => this.running.set(id, controller),
-        end: () => this.running.delete(id),
+        end: out => {
+          if (this.running.delete(id) && input.token) this.completed?.(input.token,out);
+        },
       } : undefined);
+    return input.token && !result.fail ? {...result, token:input.token} : result;
   }
 }

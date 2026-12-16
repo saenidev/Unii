@@ -15,5 +15,27 @@ export async function configureClaude(file = join(homedir(), ".cli-proxy-api/hub
   Anthropic.wire.url = "http://127.0.0.1:8317/v1/messages";
   Anthropic.wire.count = async () => null;
   KEYS.anthropic = key;
+  Anthropic.limits.clear();
+  if (key) {
+    // Verified local catalog defaults keep the meter available during a
+    // transient catalog outage. Refresh without delaying relay startup.
+    Anthropic.limits.set("claude-opus-5-5", 1_000_000);
+    Anthropic.limits.set("claude-fable-5-2", 1_000_000);
+    void refreshLimits(key);
+  }
   return !!key;
+}
+
+async function refreshLimits(key: string) {
+  try {
+    const response = await fetch("http://127.0.0.1:8317/v1/models", {
+      headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
+      redirect: "error", signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return;
+    const { data } = await response.json() as { data: { id: string; max_input_tokens: number }[] };
+    if (KEYS.anthropic !== key) return;
+    for (const { id, max_input_tokens: size } of data)
+      if (Number.isSafeInteger(size) && size > 0) Anthropic.limits.set(id, size);
+  } catch { /* The catalog is optional. */ }
 }

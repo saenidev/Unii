@@ -1,3 +1,4 @@
+import { harnesses, harnessName } from "./HarnessModes.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -13,22 +14,28 @@ import { harness, help as harnessHelp, resumeTurn } from "./Harness.ts";
 
 const help = [
   harnessHelp,
+  "**harness [codex|claude|antigravity] mcp|native** — choose Unii MCP tools only or add native CLI tools. Omit the provider for the current model. Use **harness status** to see all three.",
+  "**events on|off|status** — control automatic follow-up for background commands in this session",
   "Use /unii followed by one of these commands.",
   "**status · account · web · devices · mcp** — account, active work, browser, devices or T3 connections",
   "**history [count] · tree · fold · open #id[+n] · close #id[+n] · date #id** — inspect the shared chat",
   "**model [name] · effort [level] · speed [speed]** — list or change settings",
   "**goal <task> · halt · stop [agent] · tab [agent]** — direct work and inspect reports",
+  "**build <task>** — run a fresh Pi Builder · Opus 5.5 inside Unii",
   "**spawn [--model label] [--effort level] [--worktree] <task> · agents · tell <name> <message>** — delegate through T3",
   "**image <path> · voice <path>** — attach an image to the next prompt or send transcribed speech",
   "**import <path> [tools] [since YYYY-MM-DD] [sessions] [-#n] [go] · import pause|resume · export** — preview first, append with go",
   "**computer on|off** — allow Mac screen requests in this session. Screen actions still use the T3 permission channel.",
 ].join("\n\n");
 export const commands = [
+  { name: "unii-harness", description: "Choose MCP only or Native per provider", input: { hint: "[codex|claude|antigravity] mcp | native | status" } },
+  { name: "unii-events", description: "Follow background completions in this session", input:{hint:"on | off | status"} },
   { name: "unii-recover", description: "Recover assignments or completed worker reports", input:{hint:"[resume|retry <name>]"} },
   { name: "unii-health", description: "Check model availability and subscription limits", input:{hint:"[refresh]"} },
   { name: "unii-usage", description: "See model, quota and compression usage", input:{hint:"[1d|7d|30d]"} },
   { name: "unii-memory", description: "List or edit shared memories", input: {hint: "[pin|unpin|correct|forget|restore|supersede] #id"} },
   { name: "unii-recall", description: "Find relevant memories for this project", input: {hint:"topic"} },
+  { name: "unii-build", description: "Pi Builder · Opus 5.5", input: {hint: "self-contained task"} },
   { name: "unii-spawn", description: "Launch a native T3 worker", input: {hint: "[--model label] [--effort level] [--worktree] task"} },
   { name: "unii-agents", description: "List this thread's T3 workers and links" },
   { name: "unii-tell", description: "Send a follow-up to a T3 worker", input: {hint:"name message"} },
@@ -147,8 +154,36 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
   const mem = chat.mem;
   const root = chat.parent ?? chat;
   switch (name) {
+    case "harness": {
+      const words = arg.toLowerCase().split(/\s+/);
+      const mode = words.pop();
+      const target = words.join(" ");
+      const route = harnesses.find(h => [h.command, h.vendor, h.name.toLowerCase()].includes(target) ||
+        (target === "agy" && h.vendor === "antigravity"));
+      if (target && !route) throw Error("Choose codex, claude or antigravity.");
+      if (mode && mode !== "status") {
+        s.setHarness(mode, route?.vendor);
+        s.configChanged();
+      }
+      const lines = harnesses.map(h => {
+        const current = !s.builderSelected && h.vendor === s.pick.vendor;
+        const unavailable = !s.nativeVendors.includes(h.vendor);
+        return h.name + " · " + harnessName(s.modeFor(h.vendor)) +
+          (current ? " (current)" : "") + (unavailable ? " (Native unavailable)" : "");
+      });
+      if (s.builderSelected) lines.push("Pi Builder · isolated (current)");
+      return say(lines.join("\n\n"));
+    }
+    case "events":
+      if (!s.jobEvents) throw Error("Update the T3 relay to enable background completions.");
+      if (arg === "on" || arg === "off") {
+        s.followJobs = arg === "on";
+        s.configChanged();
+      } else if (arg && arg !== "status") throw Error("Use /unii events on, off or status.");
+      return say("Automatic background follow-up " + (s.followJobs ? "on" : "off") +
+        ". Followed commands keep the turn open until they finish or you press Stop.");
     case "recover":
-      if (arg === "resume turn") return resumeTurn(chat, s);
+      if (/^resume turn(?: |$)/.test(arg)) return resumeTurn(chat, s, arg);
       return say(pretty(await harness(chat, name, arg, s)));
     case "health":
     case "usage":
@@ -156,8 +191,8 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
     case "recall": return say(pretty(await harness(chat, name, arg, s)));
     case "help": return say(help);
     case "status":
-    case "account": return say("**Unii** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) +
-      "\n\nGoal: " + (Chat.goal(chat) ?? "none") + "\n\nWorking: " + (Chat.running(chat).join(", ") || "idle") + s.workStatus() +
+    case "account": return say("**Unii** · " + s.api.account + " · " + mem.count + " messages · " + Pick.label(s.pick) + " · " + (s.builderSelected ? "Pi Builder" : harnessName(s.harness)) +
+      "\n\nGoal: " + (Chat.goal(chat) ?? "none") + "\n\nWorking: " + ([...Chat.running(chat), ...(s.native?.activeNames() ?? [])].join(", ") || "idle") + s.workStatus() +
       "\n\nOther active T3 turns: " + Math.max(0, root.sessions.size - 1) +
       "\n\nImport: " + (root.batch ? (mem.hold[1] || "summarizing") : "idle") + " · [Account](" + config.SITE + "/account)");
     case "web": return say("[Open this account in Unii](" + config.SITE + "). Use the local sign-in script if prompted.");
@@ -166,6 +201,23 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       if (!arg) return say("Connected to T3. Servers offered to this turn: " + (s.host.servers.map(x => x.name).join(", ") || "none"));
       const [server, tool] = arg.split(/\s+/);
       const result = await s.host.call("mcp_list", { server, tool }, s.abort.signal);
+      if (!tool && !result.fail) {
+        try {
+          const data = JSON.parse(result.text);
+          if (Array.isArray(data)) return say(pretty(JSON.stringify(data)));
+          if (data && typeof data === "object" && Array.isArray(data.tools)) {
+            const names = data.tools.map((t: any) => typeof t === "string" ? t : t?.name).filter(Boolean);
+            const lines = ["Tools (" + names.length + (data.more ? "+" : "") + "): " + (names.join(", ") || "none")];
+            if (Array.isArray(data.resources) && data.resources.length) {
+              lines.push("Resources: " + data.resources.map((r: any) => r?.uri).filter(Boolean).join(", "));
+            }
+            if (typeof data.instructions === "string" && data.instructions) {
+              lines.push("Instructions: " + data.instructions.slice(0, 240) + (data.instructions.length > 240 ? "…" : ""));
+            }
+            return say(lines.join("\n"));
+          }
+        } catch {}
+      }
       return say(pretty(result.text));
     }
     case "tree": return say((s.remote ? "[Open the memory tree](" + config.SITE + "/tree)" : output(chat, "tree", s.api.account)) + outline(s, chat));
@@ -193,6 +245,10 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       Chat.saveSettings(chat, arg);
       return arg;
     case "halt": Chat.saveSettings(chat, null); return say("Goal cleared.");
+    case "build": {
+      const out = await Tools.build(chat.tools, arg, s.abort.signal, crypto.randomUUID());
+      return say((out.fail ? "Pi Builder failed — " : "") + out.text);
+    }
     case "spawn":
     case "tell": {
       if (!s.native) return say("Native workers require T3 Code. In standalone chat ask Unii to delegate.");
@@ -216,10 +272,11 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
     case "stop":
       if (s.native && (!arg || !chat.tools.agents.has(arg))) {
         if (!arg) Chat.stop(chat,"Stopped by user.");
-        return say(await s.native.cancel(arg,s.abort.signal));
+        try { return say(await s.native.cancel(arg,s.abort.signal)); }
+        finally { if (!arg) s.cancel(); }
       }
       if (arg) Tools.stop(chat.tools, arg);
-      else Chat.stop(chat, "Stopped by user.");
+      else s.cancel();
       return say("Stop requested.");
     case "agents":
       if (s.native) return say(await s.native.list(s.abort.signal));
@@ -234,7 +291,9 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       if (!arg) return say(list.map(([key]) => key + (s.pick[name] === key ? " (current)" : "")).join(", "));
       const next = Pick.move(s.pick, name, config.OFFER, arg);
       if (!next) return say("Available: " + list.map(([key]) => key).join(", "));
-      s.pick = chat.pick = next;
+      if (name === "model") s.selectModel(next);
+      else s.pick = next;
+      chat.pick = next;
       Chat.saveSettings(chat);
       Chat.change(chat);
       s.configChanged();
@@ -244,7 +303,10 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       if (arg === "status" && s.mac) return say((await s.api.desktop({ action: "permissions" }, s.abort.signal, s.id)).text);
       if (arg === "on" && s.mac) {
         s.computer = await s.allow("Allow screen actions in this T3 session", { device: "t3" });
-      } else if (arg === "off") s.computer = false;
+      } else if (arg === "off") {
+        s.computer = false;
+        if (s.nativeVendors.length) s.api.send({local:"nativeClose", sessionId:s.id});
+      }
       return say(s.computer ? "Mac control enabled for this session. macOS Accessibility and Screen Recording permissions are required." :
         "Mac control is off. Use /unii computer on to enable it for this session.");
     case "voice":

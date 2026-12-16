@@ -1,0 +1,5 @@
+name: unii
+kind: model-provider
+manifest_version: 2
+version: 1.0.0
+description: Unii account and model picker over private ACP, with Hermes tool approvals

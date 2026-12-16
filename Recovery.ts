@@ -7,6 +7,7 @@ import { Disk } from "./Disk.ts";
 
 export type Checkpoint = {
   name: string; session?: string; project?: string; anchor?: number;
+  inputs?: number[]; lastResult?: number; lastReply?: number;
   state: "running" | "interrupted" | "failed"; updated: number;
 };
 
@@ -35,9 +36,13 @@ export function checkpoints(dir: string): Checkpoint[] {
 }
 
 export function checkpoint(dir: string, name: string, session: string | undefined,
-  state: Checkpoint["state"] | "complete", anchor?: number, project?: string) {
-  const rows = checkpoints(dir).filter(x => x.name !== name || x.session !== session);
-  if (state !== "complete") rows.push({name,session,state,anchor,project,updated:Date.now()});
+  state: Checkpoint["state"] | "complete", anchor?: number, project?: string,
+  progress: Pick<Checkpoint,"inputs"|"lastResult"|"lastReply"> = {}) {
+  // A new prompt can complete while an older assignment still needs review.
+  const scoped = name === "turn" && session !== undefined && anchor !== undefined;
+  const rows = checkpoints(dir).filter(x => x.name !== name || x.session !== session ||
+    (scoped && (x.anchor !== anchor || x.project !== project)));
+  if (state !== "complete") rows.push({name,session,state,anchor,project,...progress,updated:Date.now()});
   replacePrivate(join(dir, "recovery.json"), rows);
 }
 

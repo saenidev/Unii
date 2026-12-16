@@ -18,7 +18,9 @@ test("restore confirmed sessions after a drop, ignore stale replies and never re
         msg.params.mcpServers = [];
       }
       if (msg.method === "session/set_model")
-        receive({id:msg.id,result:{configOptions:[{id:"model",currentValue:"opus-5.5"},{id:"thought_level",currentValue:"high"}]}});
+        receive({id:msg.id,result:{configOptions:[{id:"model",currentValue:"opus-5.5"},{id:"thought_level",currentValue:"high"},
+          {id:"harness_codex",currentValue:"unii"},{id:"harness_claude",currentValue:"native"},
+          {id:"harness_antigravity",currentValue:"unii"}]}});
       if (msg.id === 5) { receive({id:msg.id,result:{stopReason:"end_turn"}}); recovered.resolve(); }
     }};
   };
@@ -40,7 +42,8 @@ test("restore confirmed sessions after a drop, ignore stale replies and never re
     expect(out.find(m=>m.id===4).error.message).toContain("may already have run");
     expect(connections[1].messages.map(m=>m.method)).toEqual(["initialize","session/resume","session/prompt"]);
     const p = connections[1].messages[1].params;
-    expect(p._meta.uniiResume.settings).toEqual({model:"opus-5.5",thought_level:"high"});
+    expect(p._meta.uniiResume.settings).toEqual({model:"opus-5.5",thought_level:"high",
+      harness_codex:"unii",harness_claude:"native",harness_antigravity:"unii"});
     expect(p._meta.uniiResume.instructions).toBe("rules");
     expect(p._meta.uniiResume.runtime).toContain("context");
     expect(p.sessionId).toBe("s");
@@ -61,4 +64,60 @@ test("a cancelled request cannot run when the connection returns", async () => {
   expect(out[0].error.message).toContain("before sending");
   expect(out[1].result).toEqual({});
   link.close();
+});
+
+test("a quiet model can outlive heartbeats, but a silent host fails work once and reconnects", async () => {
+  const out:any[] = [], requests:any[] = [];
+  let probes = 0, connections = 0;
+  const restored = Promise.withResolvers<void>();
+  const link = new Continuity(async receive => {
+    const hop = ++connections;
+    return { close(){}, send(m) {
+      requests.push(m);
+      if (m.method === "initialize") {
+        if (typeof m.id === "string" && hop === 1 && ++probes === 3) return;
+        receive({id:m.id,result:{protocolVersion:1}});
+      } else if (m.method === "session/new" || m.method === "session/resume") {
+        receive({id:m.id,result:{sessionId:"s",configOptions:[]}});
+        if (hop === 2) restored.resolve();
+        else receive({method:"session/update",params:{sessionId:"s",update:{
+          sessionUpdate:"config_option_update",configOptions:[],_meta:{uniiFollowJobs:true}}}});
+      }
+    }};
+  },m=>out.push(m),1,8,18);
+  try {
+    await link.start();
+    link.input({id:1,method:"initialize",params:{}});
+    link.input({id:2,method:"session/new",params:{cwd:"/test"}});
+    link.input({id:3,method:"session/prompt",params:{sessionId:"s",prompt:[{text:"only once"}]}});
+    await restored.promise;
+    expect(probes).toBe(3);
+    expect(requests.filter(r=>r.method==="session/prompt")).toHaveLength(1);
+    expect(out.filter(r=>r.id===3)).toHaveLength(1);
+    expect(out.find(r=>r.id===3).error.message).toContain("/unii recover");
+    expect(out.filter(r=>typeof r.id==="string")).toHaveLength(0);
+    expect(requests.find(r=>r.method==="session/resume").params._meta.uniiResume.followJobs).toBe(true);
+  } finally { link.close(); }
+});
+
+test("idle tabs skip active-turn probes and still probe when work begins", async () => {
+  let probes = 0;
+  const checked = Promise.withResolvers<void>();
+  const link = new Continuity(async receive => ({close(){},send(m){
+    if (m.method === "initialize") {
+      if (typeof m.id === "string") { probes++; checked.resolve(); }
+      receive({id:m.id,result:{protocolVersion:1}});
+    }
+    if (m.method === "session/new") receive({id:m.id,result:{sessionId:"s"}});
+  }}),()=>{},1,5,50);
+  try {
+    await link.start();
+    link.input({id:1,method:"initialize",params:{}});
+    link.input({id:2,method:"session/new",params:{cwd:"/test"}});
+    await Bun.sleep(25);
+    expect(probes).toBe(0);
+    link.input({id:3,method:"session/prompt",params:{sessionId:"s",prompt:[]}});
+    await checked.promise;
+    expect(probes).toBe(1);
+  } finally { link.close(); }
 });

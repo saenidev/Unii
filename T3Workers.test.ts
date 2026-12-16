@@ -27,10 +27,13 @@ const destinations = [
   ["agy-opus-5.5", "antigravity", "claude-opus-5-5", "thought_level"],
 ];
 
-async function fixture(parentThreadId: string, account = crypto.randomUUID() + "@test.invalid") {
+async function fixture(parentThreadId: string, account = crypto.randomUUID() + "@test.invalid", sessionId?: string) {
   let loseDispatch = false;
   let loseReport = false;
   let finalState = "completed";
+  let immediate = false;
+  let loseTell = false;
+  let pause: { tool: string; started: ReturnType<typeof Promise.withResolvers<void>>; release: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
   const calls: { tool: string; input: any }[] = [];
   const events: any[] = [];
   const endpoint = Bun.serve({
@@ -49,6 +52,14 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
         });
       const { name: tool, arguments: input } = msg.params;
       calls.push({ tool, input });
+      if (pause && pause.tool === tool) {
+        pause.started.resolve();
+        await pause.release.promise;
+      }
+      if (tool === "t3_thread_send" && loseTell) {
+        loseTell = false;
+        return reply({ isError:true, content:[{type:"text",text:"Lost steering response"}] });
+      }
       if (tool === "delegate_task" && loseDispatch) {
         loseDispatch = false;
         return reply({ isError:true, content:[{type:"text",text:"Confirmation lost"}] });
@@ -74,23 +85,28 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
         };
       } else if (tool === "delegate_task") {
         const n = calls.filter((c) => c.tool === tool).length;
+        const envId = input.target?.environmentId;
         result = {
           taskId: "task" + n,
-          childThreadId: "thread" + n,
+          childThreadId: envId ? null : "thread" + n,
+          ...(envId ? { remoteChild: { environmentId: envId, threadId: "remote-thread-" + n, label: "vps" } } : {}),
           link: "[child](t3-thread://example/" + n + ")",
-          status: "running",
+          status: immediate ? "completed" : "running",
+          summary: immediate ? "immediate report" : undefined,
           next: "Completion wakes this thread.",
         };
       } else if (tool === "task_status") {
         result = {
           taskId: input.taskId,
-          childThreadId: "thread1",
+          childThreadId: input.taskId === "task2" ? "thread2" : "thread1",
           status: finalState,
           summary: "confirmed result " + input.taskId,
         };
       } else if (tool === "task_cancel") result = { taskId: input.taskId, status: "cancel_requested" };
       else if (tool === "t3_thread_send")
-        result = { threadId: input.threadId, taskId: "followup", delivery: "started", status: "running" };
+        result = input.mode === "steer"
+          ? { threadId: input.threadId, delivery: "steered", status: "running" }
+          : { threadId: input.threadId, taskId: "followup", delivery: "started", status: "running" };
       else return new Response(null, { status: 400 });
       return reply({ content: [{ type: "text", text: "display only" }], structuredContent: result });
     },
@@ -107,7 +123,7 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
     await api.close();
     endpoint.stop(true);
   });
-  const session = (await api.handle("session/new", {
+  const session = (await api.handle(sessionId ? "session/resume" : "session/new", { sessionId,
     cwd: root,
     mcpServers: [{ name: "t3-code", type: "http", url: endpoint.url.href, headers: [] }],
   })) as { sessionId: string };
@@ -135,6 +151,12 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
     use,
     prompt,
     account,
+    immediate: () => { immediate = true; },
+    loseTell: () => { loseTell = true; },
+    pause(tool: string) {
+      pause = { tool, started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+      return pause;
+    },
     loseDispatch: () => { loseDispatch = true; },
     loseReport: () => { loseReport = true; },
     interrupted: () => { finalState = "interrupted"; },
@@ -286,4 +308,258 @@ test("a blocked parent model still retains its child's verified completion", asy
   } finally {
     if (was === undefined) delete process.env.UNII_PREFLIGHT; else process.env.UNII_PREFLIGHT = was;
   }
+});
+
+const notice = "Delegated task task1 in child thread thread1 [completed].";
+function workRows(x: Awaited<ReturnType<typeof fixture>>) {
+  const mem = x.s.open().mem;
+  return Array.from({length:mem.count}, (_, i) => Memory.message(mem,i)!).filter(r => r.kind === "work");
+}
+
+test("active ACP commands reach the worker, verified reports and ordinary corrections reach the parent in order", async () => {
+  const x = await fixture("active");
+  const name = (await x.use("spawn", { tasks:["review"] })).text.split(" ")[0];
+  const ready = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const inbox: string[] = [];
+  AskAI.ask = (ask,on) => {
+    const [call,feed] = AskAI.tie(on,undefined,say => inbox.push(say.text),() => finish.resolve());
+    if (!ask.liveSteering) feed.end({ok:true,text:"fixture",left:[]});
+    else {
+      ready.resolve();
+      void finish.promise.then(() => feed.end({ok:true,text:"done",left:[]}));
+    }
+    return call;
+  };
+  const turn = x.prompt("work");
+  try {
+    await ready.promise;
+    await x.s.steer("/unii tell " + name + " revise");
+    await x.prompt("/unii agents");
+    expect(x.calls.filter(c=>c.tool==="t3_thread_send").map(c=>c.input.message)).toEqual(["revise"]);
+    expect(inbox).toEqual([]);
+    await x.s.steer(notice);
+    await x.s.steer("keep going");
+    expect(inbox).toHaveLength(2);
+    expect(inbox[0]).toContain("confirmed result task1");
+    expect(inbox[1]).toBe("keep going");
+    expect(x.s.native!.busy()).toBe(true);
+  } finally { finish.resolve(); await turn; }
+});
+
+test("reconnect restores worker visibility without polling or replaying an action", async () => {
+  const x = await fixture("bound");
+  const name = (await x.use("spawn",{tasks:["review"]})).text.split(" ")[0];
+  x.s.detach();
+  const y = await fixture("bound",x.account,x.s.id);
+  await y.prompt("/unii status");
+  expect(JSON.stringify(y.events)).toContain(name);
+  await y.prompt("continue");
+  expect(y.calls.map(c=>c.tool)).toEqual(["orchestrator_capabilities"]);
+  expect(y.s.native!.activeNames()).toEqual([name]);
+  const z = await fixture("other-parent",x.account,x.s.id);
+  await z.prompt("/unii status");
+  expect(z.s.native!.activeNames()).toEqual([]);
+});
+
+test("the immediate terminal result is durable without a second wake", async () => {
+  const x = await fixture("immediate");
+  x.immediate();
+  await x.prompt("/unii spawn quick");
+  expect(workRows(x).map(r=>r.text).join("")).toContain("immediate report");
+  await x.prompt(notice);
+  expect(workRows(x)).toHaveLength(1);
+  expect(x.calls.some(c=>c.tool==="task_status")).toBe(false);
+});
+
+test("lost steering response retries the original mode and request once after reconnect", async () => {
+  const x = await fixture("steering");
+  const name = (await x.use("spawn",{tasks:["review"]})).text.split(" ")[0];
+  const args = { server:"t3-code", tool:"tool_call", arguments:{name:"t3_thread_send",
+    arguments:{threadId:"thread1", message:"revise", mode:"steer", clientRequestId:"steer-1"}} };
+  x.loseTell();
+  expect((await x.use("mcp_call",args)).fail).toBe(true);
+  const first = x.calls.at(-1)!.input;
+  expect(first.mode).toBe("steer");
+  x.s.detach();
+  const y = await fixture("steering",x.account);
+  await y.prompt("/unii recover retry " + name);
+  expect(y.calls.at(-1)!.input).toEqual(first);
+  expect((await y.use("mcp_call",args)).text).toContain("already delivered");
+  expect(y.calls.filter(c=>c.tool==="t3_thread_send")).toHaveLength(1);
+});
+
+test("a terminal wake racing a launch or steer cannot disappear or revive a finished worker", async () => {
+  const x = await fixture("races");
+  const launch = x.pause("delegate_task");
+  const job = x.use("spawn",{tasks:["quick"]});
+  await launch.started.promise;
+  const early = x.s.native!.completion(notice,x.s.abort.signal);
+  launch.release.resolve();
+  const name = (await job).text.split(" ")[0];
+  expect(await early).toEqual({deferred:false});
+  await x.s.receiveReports(x.s.open(),false);
+  expect(workRows(x)).toHaveLength(1);
+  const y = await fixture("late-steer");
+  const other = (await y.use("spawn",{tasks:["quick"]})).text.split(" ")[0];
+  const gate = y.pause("t3_thread_send");
+  const tell = y.use("tell",{name:other,message:"finish",mode:"steer"});
+  await gate.started.promise;
+  await y.s.native!.completion(notice,y.s.abort.signal);
+  gate.release.resolve();
+  await tell;
+  expect(y.s.native!.busy()).toBe(false);
+  expect(x.s.native!.activeNames()).not.toContain(name);
+});
+
+test("one unavailable result does not block a sibling, and recovery never refetches delivered reports", async () => {
+  const x = await fixture("batched");
+  await x.use("spawn",{tasks:["a","b"]});
+  x.loseReport();
+  await x.prompt(notice + "\nDelegated task task2 in child thread thread2 [completed].");
+  expect(workRows(x)).toHaveLength(1);
+  expect(JSON.stringify(x.events)).toContain("still need verification");
+  await x.prompt("/unii recover");
+  await x.prompt("/unii recover");
+  expect(workRows(x)).toHaveLength(2);
+  expect(x.calls.filter(c=>c.tool==="task_status")).toHaveLength(3);
+});
+
+test("internal delegates use live input and block new actions only for the worker with pending corrections", async () => {
+  const x = await fixture("internal");
+  const tools = x.s.open().tools;
+  for (const role of [{ $:"sub", effort:"medium" },{ $:"hands",device:"t3" }] as const) {
+    const name = "Fixture";
+    const [call,feed] = AskAI.tie(()=>{},undefined,()=>{},()=>{});
+    let pending = 0;
+    call.pendingInput = () => pending;
+    const worker = {name,role,view:[],live:[],stop:false,calls:{},replies:[],call};
+    tools.agents.set(name,worker);
+    expect(Tools.ask(tools,worker).liveSteering).toBe(true);
+    pending = 1;
+    const blocked = await Tools.call(tools,name,"shell",{device:"t3",command:"exit 1"},x.s.abort.signal,"blocked");
+    expect(blocked.text).toContain("did not run");
+    expect(x.s.jobs.size).toBe(0);
+    expect((await x.use("list_agents",{})).fail).toBe(false);
+    feed.end({ok:true,text:"done",left:[]});
+    tools.agents.delete(name);
+  }
+});
+
+test("a mismatched child cannot supply a report or inject the notice as user input", async () => {
+  const x = await fixture("invalid-result");
+  await x.use("spawn",{tasks:["check"]});
+  const host = x.s.host;
+  const call = host.call.bind(host);
+  host.call = async (name,args,signal) => args.tool === "task_status"
+    ? {fail:false,text:JSON.stringify({taskId:"task1",childThreadId:"wrong",status:"completed",summary:"unverified"})}
+    : call(name,args,signal);
+  await expect(x.prompt(notice + "\nunverified")).rejects.toThrow("did not verify");
+  expect(workRows(x)).toHaveLength(0);
+  const mem = x.s.open().mem;
+  expect(Array.from({length:mem.count},(_,i)=>Memory.message(mem,i)!.text).join("")).not.toContain("unverified");
+  host.call = call;
+  await x.prompt("/unii recover");
+  expect(workRows(x)).toHaveLength(1);
+});
+
+test("a verified report survives disconnect between verification and publishing to the account", async () => {
+  const x = await fixture("durable");
+  await x.use("spawn",{tasks:["check"]});
+  await x.s.native!.completion(notice,x.s.abort.signal);
+  x.s.detach();
+  const y = await fixture("durable", x.account, x.s.id);
+  await y.prompt("continue");
+  await y.prompt(notice);
+  expect(workRows(y)).toHaveLength(1);
+  expect(y.calls.map(c=>c.tool)).toEqual(["orchestrator_capabilities"]);
+});
+
+test("cross-project and cross-environment delegate_task stays nested and forwards target routing", async () => {
+  const x = await fixture("cross-target");
+  const localCross = await x.use("mcp_call", {
+    server: "t3-code",
+    tool: "delegate_task",
+    arguments: {
+      task: "optimize geo mcp",
+      isolation: "worktree",
+      target: { providerInstanceId: "codex", model: "gpt-6.3-astra", projectId: "proj-sf-map" },
+    },
+  });
+  expect(localCross.fail).toBe(false);
+  const firstLaunch = x.calls.filter((c) => c.tool === "delegate_task")[0].input;
+  expect(firstLaunch.target.projectId).toBe("proj-sf-map");
+  expect(firstLaunch.target.environmentId).toBeUndefined();
+
+  const remoteCross = await x.use("mcp_call", {
+    server: "t3-code",
+    tool: "delegate_task",
+    arguments: {
+      task: "upgrade sure on vps",
+      isolation: "worktree",
+      target: {
+        providerInstanceId: "codex",
+        model: "gpt-6.3-astra",
+        environmentId: "env-vps-1",
+        projectId: "proj-sure",
+      },
+    },
+  });
+  expect(remoteCross.fail).toBe(false);
+  expect(x.calls.some((c) => c.tool === "orchestrator_capabilities" && c.input?.environmentId === "env-vps-1")).toBe(true);
+  const secondLaunch = x.calls.filter((c) => c.tool === "delegate_task")[1].input;
+  expect(secondLaunch.target.environmentId).toBe("env-vps-1");
+  expect(secondLaunch.target.projectId).toBe("proj-sure");
+
+  const workerName = remoteCross.text.split(" ")[0];
+  const sent = await x.use("tell", { name: workerName, message: "run final tests" });
+  expect(sent.fail).toBe(false);
+  const followUp = x.calls.filter((c) => c.tool === "t3_thread_send").at(-1)!.input;
+  expect(followUp.environmentId).toBe("env-vps-1");
+  expect(followUp.threadId).toBe("remote-thread-2");
+});
+
+test("T3Workers.rpc parses >24 KiB JSON intact while model-facing Tools.call bounds MCP outputs", async () => {
+  const bigProviders = Array.from({ length: 120 }, (_, i) => ({
+    providerInstanceId: i === 0 ? "codex" : "prov-" + i,
+    driverKind: i === 0 ? "codex" : "other",
+    displayName: "Provider " + i + " " + "x".repeat(260),
+    canRunChildTask: true,
+    canRunCrossProviderChildTask: true,
+    models: [{ id: i === 0 ? "gpt-6.3-astra" : "m-" + i, options: [{ id: "reasoningEffort", values: ["medium", "high"], default: "medium" }] }],
+  }));
+  const x = await fixture("big-caps");
+  const origCall = x.s.host.call.bind(x.s.host);
+  x.s.host.call = async (name, args, signal) => {
+    if (name === "mcp_call" && args.server === "t3-code") {
+      if (args.tool === "orchestrator_capabilities") {
+        return {
+          fail: false,
+          text: JSON.stringify({
+            parentThreadId: "parent-big",
+            runtimeMode: "full-access",
+            features: { appOwnedSubagents: true },
+            providers: bigProviders,
+          }),
+        };
+      }
+      if (args.tool === "big_output") return { fail: false, text: JSON.stringify({ blob: "y".repeat(40000) }) };
+    }
+    return origCall(name, args, signal);
+  };
+  // Direct T3Workers.rpc via capabilities succeeds with >24 KiB JSON
+  x.s.open();
+  const caps = await x.s.native!.capabilities(new AbortController().signal);
+  expect(Buffer.byteLength(JSON.stringify(caps), "utf8")).toBeGreaterThan(24576);
+  expect(caps.providers).toHaveLength(120);
+
+  // Model-facing intercept and direct mcp_call are bounded to <= 24576 bytes
+  const intercepted = await x.use("mcp_call", { server: "t3-code", tool: "orchestrator_capabilities", arguments: {} });
+  expect(intercepted.fail).toBe(false);
+  expect(Buffer.byteLength(intercepted.text, "utf8")).toBeLessThanOrEqual(24576);
+  expect(intercepted.text).toContain("omitted");
+
+  const direct = await x.use("mcp_call", { server: "t3-code", tool: "big_output", arguments: {} });
+  expect(direct.fail).toBe(false);
+  expect(Buffer.byteLength(direct.text, "utf8")).toBeLessThanOrEqual(24576);
+  expect(direct.text).toContain("omitted");
 });

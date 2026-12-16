@@ -57,9 +57,15 @@ const MODELS: Record<Vendor, Model[]> = {
   ],
   antigravity: [
     { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
+    { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" },
     { label: "agy-opus-5.5", id: OPUS.id, speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Opus 5.5" },
   ],
 };
+
+// Orchestrator is a single ACP model, with no effort suffix.
+export function antigravityId(id: string, effort: string) {
+  return id === "gemini-pro-orchestrator-neon" ? id : id + "-" + effort;
+}
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 

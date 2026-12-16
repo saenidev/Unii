@@ -298,7 +298,20 @@ export namespace Anthropic {
     return JSON.stringify(c);
   }
 
+  // Snapshot of this request only. Cache reads and writes are separate
+  // input buckets in Messages. Output deltas already contain running totals.
+  export const limits = new Map<string, number>();
+  export function context(st: State, ev: any, ask: Ask) {
+    if (ev.type !== "message_start" && ev.type !== "message_delta") return;
+    const size = limits.get(ask.model);
+    const { input, read, write, output } = st.use;
+    if (!size || ![input, read, write, output].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+    const used = input + read + write + output;
+    if (input + read + write > 0 && Number.isSafeInteger(used)) return { used, size };
+  }
+
   export const wire: Wire<State> = {
+    context : Anthropic.context,
     key     : "anthropic",
     idle    : 300e3,
     url     : "https://api.anthropic.com/v1/messages",

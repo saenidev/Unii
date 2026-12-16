@@ -1,4 +1,4 @@
-// The managed host runs one ephemeral stdio app-server per ACP call.
+// A managed ACP session can retain its own ephemeral thread between turns.
 // Keep the existing login. Never edit the user's settings or credentials.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -62,6 +62,8 @@ const input = ({ text, imgs }: Say) => [
   ...imgs.map((img) => ({ type: "image", url: "data:" + img.type + ";base64," + img.data })),
 ];
 
+export type Cursor = { thread?: string; total?: Totals; reset?: boolean; next?: number };
+
 export async function liveCodex(
   lines: AsyncIterable<string>,
   send: (msg: object) => void,
@@ -73,11 +75,13 @@ export async function liveCodex(
   usage?: (sample: Totals) => void,
   signal?: AbortSignal,
   fail?: (reason: unknown) => void,
+  cursor: Cursor = {},
 ) {
-  let threadId = "",
+  let threadId = cursor.thread ?? "",
     turnId = "",
     answer = "";
-  let counter = 3,
+  const startId = cursor.next ?? 3;
+  let counter = startId,
     pending = 0,
     closed = false;
   let tokens: Totals | undefined;
@@ -101,7 +105,10 @@ export async function liveCodex(
   };
   inbox.notify = pump;
   try {
-    send({ id: 1, method: "initialize", params: { clientInfo: { name: "unii", version: "1" } } });
+    const start = () => send({ id: startId, method: "turn/start",
+      params: { threadId, effort: ask.effort, input: input({ text, imgs: ask.imgs ?? [] }) } });
+    if (threadId) start();
+    else send({ id: 1, method: "initialize", params: { clientInfo: { name: "unii", version: "1" } } });
     for await (const line of lines) {
       signal?.throwIfAborted();
       const { id, method, params: p, result, error } = JSON.parse(line);
@@ -113,7 +120,10 @@ export async function liveCodex(
         if (pending && id === pending) {
           // A completed turn may reject a racing steer. Leave that message
           // and everything after it for Chat.ended, in the original order.
-          if (error || result?.turnId !== turnId) {
+          if (!error && result?.turnId !== turnId)
+            throw Error("Codex acknowledged a different turn. Check /unii recover.");
+          if (error) {
+            pending = 0;
             closed = true;
             continue;
           }
@@ -142,12 +152,8 @@ export async function liveCodex(
           )
             throw Error("Unexpected Codex sandbox for Unii.");
           threadId = result.thread.id;
-          send({
-            id: 3,
-            method: "turn/start",
-            params: { threadId, effort: ask.effort, input: input({ text, imgs: ask.imgs ?? [] }) },
-          });
-        } else if (id === 3) {
+          start();
+        } else if (id === startId) {
           turnId = result.turn.id;
           pump();
         }
@@ -156,8 +162,15 @@ export async function liveCodex(
       if (p?.threadId !== threadId) continue;
       if (threadId && method === "thread/closed") throw Error("Codex closed the active thread.");
       if (p.turnId != null && p.turnId !== turnId) continue;
-      if (method === "thread/tokenUsage/updated") {
-        const total = p.tokenUsage.total;
+      if (method === "thread/compacted" || p.item?.type === "contextCompaction") cursor.reset = true;
+      if (method === "thread/tokenUsage/updated" && turnId) {
+        // The latest model call describes context occupancy. Totals count
+        // repeated reads of the same prompt and belong only in accounting.
+        const { last, modelContextWindow: size, total } = p.tokenUsage;
+        const used = last?.totalTokens;
+        if (Number.isSafeInteger(size) && size > 0 && Number.isSafeInteger(used) && used >= 0)
+          on({ $: "Context", used, size });
+        if (!(used >= 0 && used < size * 0.65)) cursor.reset = true;
         tokens = providerTokens({ ...total, cached_input_tokens: total.cachedInputTokens });
       }
       // Forward public assistant text while the model writes it. The complete
@@ -187,9 +200,20 @@ export async function liveCodex(
         on({ $: "Entry", kind: "unii", text: answer });
       }
       if (method === "turn/completed" && p.turn.id === turnId) {
-        if (tokens) usage?.(tokens);
+        cursor.thread = threadId;
+        cursor.next = counter + 1;
+        if (tokens?.samples) {
+          const delta = { ...tokens };
+          if (cursor.total) for (const k of ["input", "cached", "output"] as const) {
+            delta[k] -= cursor.total[k];
+            if (delta[k] < 0) { cursor.reset = true; delta[k] = tokens[k]; }
+          }
+          usage?.(delta);
+          cursor.total = tokens;
+        } else cursor.reset = true;
         if (p.turn.status !== "completed")
           throw Error(p.turn.error?.message || "Codex turn interrupted.");
+        if (pending) throw Error("Codex finished without acknowledging a correction. Check /unii recover before continuing.");
         return answer;
       }
     }

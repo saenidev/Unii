@@ -49,21 +49,21 @@ async function runHost() {
     UNII_DIR: home, UNII_SITE: site, UNII_NO_TELEMETRY: "1", UNII_LOCAL_VOICE: process.env.UNII_LOCAL_VOICE ?? (mac ? "1" : "0"), UNII_COMPUTER_HOME: home,
     UNII_PREFLIGHT: process.env.UNII_PREFLIGHT ?? "1",
     UNII_VENDORS: process.env.UNII_VENDORS ?? "codex,claude-api,antigravity",
-    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,agy-opus-5.5",
+    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,gemini-pro-orchestrator-neon,agy-opus-5.5",
     UNII_PICK: process.env.UNII_PICK ?? "codex:gpt-6.3-astra:medium:slow",
     UNII_COMPACTOR: process.env.UNII_COMPACTOR ?? "claude-api:opus-5.5:low:slow",
   });
   // The registered provider never forwards ambient service credentials.
   for (const key of ["OPENAI_API_KEY","ANTHROPIC_API_KEY","APNS_KEY","RESEND_API_KEY","UNII_AFTER","UNII_WORKER"]) delete process.env[key];
   const { serve } = await import("./Server.ts");
-  const { Provider } = await import("./Acp.ts");
+  const { Provider, streamUpdates } = await import("./Acp.ts");
   const { configureClaude } = await import("./LocalClaude.ts");
   await configureClaude();
   await serve(port, null);
   const server = net.createServer(stream => {
-    const api = new Provider(msg => {
+    const api = new Provider(streamUpdates(msg => {
       if (stream.writable) stream.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
-    }, account);
+    }), account);
     stream.on("error", () => stream.destroy());
     stream.once("close", () => void api.close());
     const input = createInterface({ input: stream, crlfDelay: Infinity });
@@ -144,7 +144,9 @@ if (values.remote) {
     conn.once("close", lost);
     const responses = createInterface({ input: conn, crlfDelay: Infinity });
     responses.on("line", async line => {
-      const msg = JSON.parse(line);
+      let msg;
+      try { msg = JSON.parse(line); if (!msg || typeof msg !== "object") throw Error(); }
+      catch { conn.destroy(); lost(); return; }
       if (msg.local === "cancel") return jobs.get(msg.id)?.abort();
       if (msg.local !== "desktop") {
         receive(msg);

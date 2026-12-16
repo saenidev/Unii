@@ -7,13 +7,13 @@ import { parseEdit } from "./MemoryRules.ts";
 import { configured, health, preflight } from "./Providers.ts";
 import { formatHealth } from "./Health.ts";
 import { usageText } from "./Usage.ts";
-import { checkpoints, checkpoint, resumeTask } from "./Recovery.ts";
+import { checkpoints, checkpoint, resumeTask, type Checkpoint } from "./Recovery.ts";
 import { Tools } from "./Tools.ts";
 import type { Session, LiveChat } from "./Acp.ts";
 
 export const help = [
   "/unii recover   Review pending work and recover completed reports",
-  "/unii recover resume <name>   Continue an interrupted assignment after checking current state",
+  "/unii recover resume turn [#id]   Check the latest or a specific interrupted assignment before continuing",
   "/unii health [refresh]   Check providers and available limits",
   "/unii usage [1d|7d|30d]   Inspect model and compression usage",
   "/unii recall <words>   Find relevant originals",
@@ -53,7 +53,9 @@ export async function harness(chat: LiveChat, name: string, arg: string, session
       }
       const lines = mine.map(row => row.name + " · " +
         (row.state === "running" && !chat.tools.agents.get(row.name)?.call ? "interrupted" : row.state) +
-        (row.anchor !== undefined ? " · request #" + row.anchor : ""));
+        (row.anchor !== undefined ? " · request #" + row.anchor : "") +
+        (session && row.name === "turn" && row.anchor !== undefined
+          ? " · /unii recover resume turn #" + row.anchor + references(chat, row) : ""));
       if (session?.native) {
         const status = await session.native.recover(action, target, session.abort.signal);
         lines.push(status);
@@ -66,8 +68,14 @@ export async function harness(chat: LiveChat, name: string, arg: string, session
     case "health":
     case "usage": {
       const picks = configured(session?.pick ?? chat.pick);
-      const routes = await health(picks, session?.probe, arg === "refresh");
-      const text = formatHealth(routes);
+      const native = picks.filter(p => session?.modeFor(p.vendor) === "native");
+      const unii = picks.filter(p => session?.modeFor(p.vendor) !== "native");
+      const [local, mac] = await Promise.all([
+        unii.length ? health(unii, session?.probe, arg === "refresh") : [],
+        native.length ? health(native, session?.nativeProbe, arg === "refresh", true) : [],
+      ]);
+      const text = [local.length && (mac.length ? "MCP only\n" : "") + formatHealth(local),
+        mac.length && "Native\n" + formatHealth(mac)].filter(Boolean).join("\n\n");
       return name === "health" ? text : usageText(mem.dir,arg,mem.busy.size) + "\n\nProvider limits\n" + text;
     }
     case "status": {
@@ -108,8 +116,26 @@ export async function harness(chat: LiveChat, name: string, arg: string, session
   }
 }
 
-export function resumeTurn(chat: LiveChat, s: Session) {
-  const item = checkpoints(chat.mem.dir).find(c => c.name === "turn" && c.session === s.id && c.project === chat.project);
-  if (!item || item.anchor === undefined || chat.mem.rules.hidden(item.anchor)) throw Error("No visible interrupted turn in this workspace.");
-  return resumeTask + " The original request starts at #" + item.anchor + ". Inspect it with zoom before continuing.";
+function visible(chat: LiveChat, id: number) {
+  return Number.isSafeInteger(id) && id >= 0 && id < chat.mem.count &&
+    !chat.mem.rules.hidden(id) && chat.tools.turn?.visible(id);
+}
+
+function references(chat: LiveChat, item: Checkpoint) {
+  const refs = (item.inputs ?? []).filter(i => visible(chat,i)).map(i => "#" + i);
+  return [refs.length ? "Further input " + refs.join(", ") : "",
+    item.lastResult !== undefined && visible(chat,item.lastResult) ? "Last result #" + item.lastResult : "",
+    item.lastReply !== undefined && visible(chat,item.lastReply) ? "Last reply #" + item.lastReply : ""]
+    .filter(Boolean).map(line => "\n" + line).join("");
+}
+
+export function resumeTurn(chat: LiveChat, s: Session, arg: string) {
+  const match = /^resume turn(?: #?(\d+))?$/.exec(arg);
+  const item = checkpoints(chat.mem.dir).findLast(c => c.name === "turn" && c.session === s.id &&
+    c.project === chat.project && c.anchor !== undefined && visible(chat,c.anchor) &&
+    (!match?.[1] || c.anchor === Number(match[1])));
+  if (!match || !item || item.anchor === undefined) throw Error("No visible interrupted turn in this workspace.");
+  s.recovery = item;
+  return resumeTask + " The original request starts at #" + item.anchor +
+    ". Inspect these entries with zoom before continuing. Apply later corrections in order." + references(chat,item);
 }

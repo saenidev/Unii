@@ -20,6 +20,7 @@ const routes = {
   "gemini-4-neon": ["antigravity", "gemini-4-neon", "thought_level"],
   "agy-opus-5.5": ["antigravity", "claude-opus-5-5", "thought_level"],
 } as const;
+const modes = ["auto", "steer", "queue", "restart"];
 const roles = ["general", "implementation", "review", "research", "design", "test"];
 const choices = {
   model: {
@@ -34,7 +35,10 @@ const choices = {
     description: "Use a worktree for a separate checkout. Shared uses the parent folder.",
   },
   role: { type: "string", enum: roles },
+  environmentId: STR,
+  projectId: STR,
 };
+const runtimeModes = ["inherit", "approval-required", "auto-accept-edits", "auto", "full-access"];
 export const nativeSpecs = [
   spec(
     "spawn",
@@ -63,7 +67,8 @@ export const nativeSpecs = [
   spec(
     "tell",
     "Send a follow-up to a named native T3 worker, including an idle worker. Completion is automatic.",
-    { name: STR, message: STR },
+    { name: STR, message: STR, mode: { type: "string", enum: modes,
+      description: "Default auto steers a running worker or starts an idle one. Use restart only for an explicit interruption." } },
     ["name", "message"],
   ),
   spec("stop_agent", "Cancel a named native T3 worker when requested.", { name: STR }, ["name"]),
@@ -82,12 +87,15 @@ type Worker = {
   provider: string;
   isolation: string;
   thread: string;
+  environmentId?: string;
+  projectId?: string;
   link: string;
   task: string;
   status: string;
   reports: string[];
   request: string;
   earlier?: string[];
+  sent?: string[];
   // Persist the idempotency key before sending and any unacknowledged
   // result before publishing it to the account. Old handles stay readable.
   dispatch?: { tool: "delegate_task" | "t3_thread_send"; args: Record<string, any> };
@@ -105,20 +113,33 @@ type Catalog = {
     models: Array<{ id: string; options?: Array<{ id: string; values: string[] }> }>;
   }>;
 };
-type Request = { task: string; title?: string; model?: string; effort?: string; isolation?: string; role?: string };
+type Request = {
+  task: string;
+  title?: string;
+  model?: string;
+  effort?: string;
+  isolation?: string;
+  role?: string;
+  environmentId?: string;
+  projectId?: string;
+  runtimeMode?: string;
+};
 type Result = {
   taskId: string;
-  childThreadId: string;
+  childThreadId?: string | null;
+  remoteChild?: { environmentId: string; threadId: string; label?: string } | null;
   link?: string;
   status: string;
   summary?: string;
   executedModel?: string;
   next?: string;
 };
+const resultThread = (r: Result) => r.childThreadId || r.remoteChild?.threadId || "";
 const errorText = (err: unknown) => (err instanceof Error ? err.message : "T3 operation failed.");
 
 export class T3Workers {
   private catalog?: Promise<Catalog>;
+  private remoteCatalogs = new Map<string, Promise<Catalog>>();
   private workers: Worker[] = [];
   private file = "";
   constructor(
@@ -126,6 +147,7 @@ export class T3Workers {
     readonly memory: () => Memory,
     readonly session: string,
     readonly pick: () => Pick,
+    readonly publishImmediate: (id: string) => Promise<unknown>,
   ) {}
   private get mem() {
     return this.memory();
@@ -146,14 +168,29 @@ export class T3Workers {
     return data as T;
   }
 
+  // The marker contains no handles. A fresh transport must still establish
+  // parent ownership with T3 before reading any worker state.
+  private get marker() {
+    return path.join(this.mem.dir, "t3-workers", hash(this.session + ":" + this.host.cwd) + ".bound");
+  }
+
+  async restore(signal: AbortSignal) {
+    if (!this.catalog && fs.existsSync(this.marker)) await this.capabilities(signal);
+  }
+
   async capabilities(signal: AbortSignal) {
     if (!this.catalog) {
       this.catalog = this.rpc<Catalog>("orchestrator_capabilities", {}, signal)
         .then((c) => {
           if (!c.parentThreadId || !c.features?.appOwnedSubagents || !Array.isArray(c.providers))
             throw Error("This T3 thread does not support native delegation.");
-          this.file = path.join(this.mem.dir, "t3-workers", hash(c.parentThreadId) + ".json");
-          this.workers = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, "utf8")) : [];
+          const file = path.join(this.mem.dir, "t3-workers", hash(c.parentThreadId) + ".json");
+          if (this.file && this.file !== file) throw Error("T3 parent changed. Reopen the original thread.");
+          if (!this.file) {
+            this.workers = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+            this.file = file;
+          }
+          if (this.workers.length) this.bind();
           return c;
         })
         .catch((err) => {
@@ -164,8 +201,30 @@ export class T3Workers {
     return this.catalog;
   }
 
+  private async remoteCapabilities(environmentId: string, signal: AbortSignal) {
+    let p = this.remoteCatalogs.get(environmentId);
+    if (!p) {
+      p = this.rpc<Catalog>("orchestrator_capabilities", { environmentId }, signal)
+        .then((c) => {
+          if (!Array.isArray(c.providers)) throw Error("Remote environment " + environmentId + " does not report worker capabilities.");
+          return c;
+        })
+        .catch((err) => {
+          this.remoteCatalogs.delete(environmentId);
+          throw err;
+        });
+      this.remoteCatalogs.set(environmentId, p);
+    }
+    return p;
+  }
+
+  private bind() {
+    if (!fs.existsSync(this.marker)) replacePrivate(this.marker, true);
+  }
+
   private save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    this.bind();
     replacePrivate(this.file, this.workers);
   }
 
@@ -174,6 +233,7 @@ export class T3Workers {
   }
 
   private get(name: string) {
+    if (!name?.trim()) throw Error("Specify a worker name.");
     const worker = this.workers.find((w) => w.name === name || w.task === name || w.thread === name);
     if (!worker) throw Error("No native worker with that name belongs to this thread.");
     return worker;
@@ -182,7 +242,8 @@ export class T3Workers {
   private line(w: Worker) {
     const state = w.dispatch ? "delivery uncertain · /unii recover retry " + w.name :
       w.status === "cancel_requested" ? "stop requested" : w.status;
-    return [w.name, w.link, w.model, w.isolation, state]
+    const recovery = w.wakes?.length ? "report pending · /unii recover" : "";
+    return [w.name, w.link, w.model, w.isolation, state, recovery]
       .filter(Boolean)
       .join(" · ");
   }
@@ -217,16 +278,8 @@ export class T3Workers {
       }
       if (tool === "delegate_task") {
         const target = typeof input.target === "string" ? JSON.parse(input.target) : (input.target ?? {});
-        if (
-          target.environmentId ||
-          target.projectId ||
-          (input.runtimeMode &&
-            input.runtimeMode !== "inherit" &&
-            input.runtimeMode !== (await this.capabilities(signal)).runtimeMode)
-        ) {
-          throw Error(
-            "This bridge uses the current T3 project and inherits the parent's mode. No worker was started.",
-          );
+        if (input.runtimeMode && !runtimeModes.includes(input.runtimeMode)) {
+          throw Error("Invalid runtimeMode: " + input.runtimeMode);
         }
         const instance = target.providerInstanceId ?? target.driverKind;
         const model = target.model;
@@ -252,6 +305,9 @@ export class T3Workers {
                 role: input.role,
                 isolation: input.isolation,
                 effort: opts.reasoningEffort ?? opts.effort ?? opts.thought_level,
+                environmentId: target.environmentId,
+                projectId: target.projectId,
+                runtimeMode: input.runtimeMode,
               },
             ],
           },
@@ -268,8 +324,11 @@ export class T3Workers {
       if (tool === "t3_thread_send") {
         await this.capabilities(signal);
         const w = this.workers.find((w) => w.thread === input.threadId);
-        if (w)
-          return this.tool("tell", { name: w.name, message: input.message }, signal, input.clientRequestId || key);
+        if (w) {
+          if (input.freshContext || input.outputSchema || (input.environmentId && input.environmentId !== w.environmentId))
+            throw Error("This follow-up requires the worker's environment and existing child context.");
+          return this.tool("tell", { name: w.name, message: input.message, mode: input.mode }, signal, input.clientRequestId || key);
+        }
       }
       return null;
     } catch (err) {
@@ -284,39 +343,51 @@ export class T3Workers {
     const provider = caps.providers.find((p) => p.providerInstanceId === instance);
     const entry = provider?.models.find((m) => m.id === model);
     if (!entry || !provider?.canRunChildTask || !provider.canRunCrossProviderChildTask) {
-      this.catalog = undefined;
-      throw Error("Native " + instance + " / " + model + " is unavailable in this T3 project.");
+      if (req.environmentId) this.remoteCatalogs.delete(req.environmentId);
+      else this.catalog = undefined;
+      throw Error("Native " + instance + " / " + model + " is unavailable in this T3 target.");
     }
     const levels = entry.options?.find((o) => o.id === option)?.values ?? [];
     const effort = req.effort ?? this.pick().effort;
     if (req.effort && !levels.includes(effort)) throw Error("Unavailable effort for " + label + ": " + effort);
-    return { providerInstanceId: instance, model, options: levels.includes(effort) ? { [option]: effort } : {} };
+    return {
+      providerInstanceId: instance,
+      model,
+      options: levels.includes(effort) ? { [option]: effort } : {},
+      ...(req.environmentId ? { environmentId: req.environmentId } : {}),
+      ...(req.projectId ? { projectId: req.projectId } : {}),
+    };
   }
 
   async spawn(args: any, signal: AbortSignal, key: string = crypto.randomUUID()): Promise<Out> {
     const caps = await this.capabilities(signal);
     if (!Array.isArray(args.tasks) || !args.tasks.length || args.tasks.length > 20)
       throw Error("Provide 1–20 tasks.");
-    const jobs = args.tasks.map((item: string | Request, i: number) => {
+    const jobs = await Promise.all(args.tasks.map(async (item: string | Request, i: number) => {
       const req: Request = { ...args, ...(typeof item === "string" ? { task: item } : item) };
       if (typeof req.task !== "string" || !req.task.trim()) throw Error("Each worker needs an assignment.");
-      const target = this.target(req, caps);
+      if (req.runtimeMode && !runtimeModes.includes(req.runtimeMode)) throw Error("Invalid worker runtimeMode.");
+      const targetCaps = req.environmentId ? await this.remoteCapabilities(req.environmentId, signal) : caps;
+      const target = this.target(req, targetCaps);
       const isolation = req.isolation ?? "shared";
       if (!["shared", "worktree"].includes(isolation) || !roles.includes(req.role ?? "general"))
         throw Error("Invalid worker role or isolation.");
       const request = "unii-" + hash(key + ":" + i);
       return { req, target, isolation, request };
-    }) as Array<{ req: Request; target: ReturnType<T3Workers["target"]>; isolation: string; request: string }>;
+    })) as Array<{ req: Request; target: ReturnType<T3Workers["target"]>; isolation: string; request: string }>;
     const results = await Promise.allSettled(
       jobs.map(async ({ req, target, isolation, request }) => {
         const old = this.workers.find((w) => w.request === request);
         if (old) return this.line(old);
         const worker: Worker = {
           name: Memory.agent_new(this.mem), model: target.model, provider: target.providerInstanceId,
-          thread: "", link: "", isolation, request, task: "", status: "unconfirmed", reports: [],
+          thread: "", ...(req.environmentId ? { environmentId: req.environmentId } : {}),
+          ...(req.projectId ? { projectId: req.projectId } : {}),
+          link: "", isolation, request, task: "", status: "unconfirmed", reports: [],
           dispatch: { tool: "delegate_task", args: {
             task: instruction + "\n\n" + redact(req.task), title: redact(req.title || req.task.split("\n")[0].slice(0,90)),
             role: req.role ?? "general", isolation, mode: "async", target, clientRequestId: request,
+            ...(req.runtimeMode && req.runtimeMode !== "inherit" ? { runtimeMode: req.runtimeMode } : {}),
           } },
         };
         this.workers.push(worker);
@@ -328,56 +399,78 @@ export class T3Workers {
     return { text: lines.join("\n"), fail: results.every((r) => r.status === "rejected") };
   }
 
-  private sending = new Set<string>();
+  private sending = new Map<string, Promise<void>>();
 
   private async dispatch(w: Worker, signal: AbortSignal): Promise<string> {
     const d = w.dispatch;
     if (!d || this.sending.has(w.name)) throw Error("No unconfirmed request ready for retry.");
-    this.sending.add(w.name);
+    const sent = Promise.withResolvers<void>();
+    this.sending.set(w.name, sent.promise);
     try {
       if (d.tool === "delegate_task") {
         const result = await this.rpc<Result>(d.tool, d.args, signal);
-        if (!result.taskId || !result.childThreadId) throw Error("No confirmed child handle.");
+        const thread = resultThread(result);
+        if (!result.taskId || !thread || !result.status) throw Error("No confirmed child handle.");
         w.model = result.executedModel ?? w.model;
-        w.thread = result.childThreadId;
+        w.thread = thread;
+        if (result.remoteChild?.environmentId) w.environmentId = result.remoteChild.environmentId;
         w.link = result.link ?? "";
         w.task = result.taskId;
         w.status = result.status;
         delete w.dispatch;
-        this.save();
+        if (!terminal.has(result.status)) this.save();
         this.record(w, "note", this.line(w));
         this.record(w, "user", d.args.task.slice(instruction.length + 2));
-        if (terminal.has(result.status)) this.finish(w, result);
+        if (terminal.has(result.status)) {
+          this.finish(w, result);
+          await this.publishImmediate(w.task);
+        }
         return this.line(w) + (result.summary ? "\n" + redact(result.summary) : "") + (result.next ? "\n" + result.next : "");
       }
-      const r = await this.rpc<{ taskId?: string; threadId: string; status: string; delivery: string }>(d.tool, d.args, signal);
-      if (r.threadId !== w.thread || !r.delivery) throw Error("T3 did not confirm delivery.");
+      const r = await this.rpc<{ taskId?: string; threadId: string; status: string; delivery: string; summary?: string }>(d.tool, d.args, signal);
+      if (r.threadId !== w.thread || !r.delivery || (!pending(w) && !r.taskId && r.delivery === "started"))
+        throw Error("T3 did not confirm delivery.");
       if (r.taskId && r.taskId !== w.task) {
         if (pending(w)) (w.earlier ??= []).push(w.task);
         w.task = r.taskId;
+        w.status = r.status || "running";
+      } else if (pending(w) && r.status) {
+        // A terminal wake or stop can race the steering acknowledgement.
+        w.status = r.status;
       }
-      w.status = r.status;
+      (w.sent ??= []).push(d.args.clientRequestId);
       delete w.dispatch;
-      this.save();
       this.record(w, "user", d.args.message);
+      if (r.taskId && terminal.has(r.status) && !w.reports.includes(r.taskId)) {
+        this.finish(w, { ...r, taskId: r.taskId, childThreadId: w.thread });
+        await this.publishImmediate(r.taskId);
+      } else this.save();
       return this.line(w) + " · " + r.delivery;
     } catch (error) {
-      if (/Declined by T3 Code/.test(errorText(error))) {
+      if (d === w.dispatch && /Declined by T3 Code/.test(errorText(error))) {
         delete w.dispatch;
         if (!w.task) this.workers = this.workers.filter(x => x !== w);
         this.save();
       }
+      if (w.dispatch) throw Error(errorText(error) + " · " + this.line(w));
       throw error;
-    } finally { this.sending.delete(w.name); }
+    } finally {
+      this.sending.delete(w.name);
+      sent.resolve();
+    }
   }
 
-  async tell(name: string, message: string, signal: AbortSignal, key: string) {
+  async tell(name: string, message: string, signal: AbortSignal, key: string, mode = "auto") {
     await this.capabilities(signal);
     const w = this.get(name);
     if (!message?.trim()) throw Error("A follow-up message is required.");
+    if (!modes.includes(mode)) throw Error("Unknown worker delivery mode.");
+    const clientRequestId = "unii-" + hash(key);
+    if (w.sent?.includes(clientRequestId)) return this.line(w) + " · already delivered";
     if (w.dispatch || !w.thread) throw Error("Check /unii recover before sending another assignment.");
     w.dispatch = { tool: "t3_thread_send", args: {
-      threadId: w.thread, message: redact(message), mode:"auto", clientRequestId:"unii-" + hash(key),
+      threadId: w.thread, message: redact(message), mode, clientRequestId,
+      ...(w.environmentId ? { environmentId: w.environmentId } : {}),
     } };
     this.save();
     return this.dispatch(w, signal);
@@ -397,28 +490,24 @@ export class T3Workers {
     if (action) throw Error("Use /unii recover, /unii recover resume <name> or /unii recover retry <name>.");
     // Read only previously received terminal notifications. Never poll an
     // active task or create a replacement just because a link was lost.
-    for (const worker of this.workers) {
-      for (const id of [...(worker.wakes ?? [])]) {
-        if (!worker.reports.includes(id)) await this.confirm(worker, id, signal);
-      }
-    }
-    return (await this.list(signal)) + "\nUse /unii recover resume <name> for a failed or interrupted worker.";
+    const waiting = this.workers.flatMap(worker => (worker.wakes ?? [])
+      .filter(id => !worker.reports.includes(id)).map(id => this.confirm(worker, id, signal)));
+    const recovered = await Promise.allSettled(waiting);
+    const failed = recovered.filter(r => r.status === "rejected").length;
+    return (await this.list(signal)) + (failed ? "\nStill awaiting verification: " + failed + ". Use /unii recover again." : "") + "\nUse /unii recover resume <name> for a failed or interrupted worker.";
   }
 
   private async confirm(worker: Worker, id: string, signal: AbortSignal) {
     const result = await this.rpc<Result>("task_status", { taskId: id }, signal);
-    if (result.taskId !== id || result.childThreadId !== worker.thread || !terminal.has(result.status)) {
-      worker.wakes = worker.wakes?.filter(x => x !== id);
-      this.save();
-      return false;
-    }
+    if (result.taskId !== id || resultThread(result) !== worker.thread || !terminal.has(result.status))
+      throw Error("T3 did not verify the completed task for " + worker.name + ". Check /unii recover.");
     this.finish(worker, result);
-    return true;
   }
 
-  async deliver(publish: (key: string, text: string) => void) {
+  async deliver(publish: (key: string, text: string) => void, only?: string) {
     for (const w of this.workers) {
       for (const delivery of [...(w.outbox ?? [])]) {
+        if (only && delivery.id !== only) continue;
         publish("worker:" + hash(path.basename(this.file) + ":" + delivery.id), delivery.text);
         await Disk.synced();
         w.outbox = w.outbox?.filter(item => item.id !== delivery.id);
@@ -433,9 +522,10 @@ export class T3Workers {
     const lines = [];
     for (const w of targets) {
       if (pending(w)) {
-        const result = await this.rpc<{ taskId: string; status: string }>("task_cancel", { taskId: w.task }, signal);
-        if (result.taskId !== w.task) throw Error("T3 returned the wrong task.");
-        w.status = result.status;
+        const taskId = w.task;
+        const result = await this.rpc<{ taskId: string; status: string }>("task_cancel", { taskId }, signal);
+        if (result.taskId !== taskId || !result.status) throw Error("T3 did not confirm cancellation of the requested task.");
+        if (w.task === taskId && !w.reports.includes(taskId)) w.status = result.status;
         this.record(w, "note", "Stop requested. T3 state: " + w.status);
         this.save();
       }
@@ -471,7 +561,13 @@ export class T3Workers {
       /^Delegated task (\S+).*? \[(completed|failed|interrupted|cancelled)\](?:[.:]|$)/gm,
     )) {
       const id = match[1];
-      const worker = this.workers.find((w) => w.task === id || w.reports.includes(id) || w.earlier?.includes(id));
+      const owner = () => this.workers.find((w) => w.task === id || w.reports.includes(id) || w.earlier?.includes(id));
+      // A very short task can finish before the launch response arrives.
+      // Only await outstanding acknowledgements, never the child itself.
+      const outstanding = new Set(this.sending.values());
+      while (!owner() && outstanding.size)
+        await Promise.race([...outstanding].map(done => done.then(() => outstanding.delete(done))));
+      const worker = owner();
       if (!worker) continue;
       if (worker.reports.includes(id) || ready.some((item) => item.id === id)) {
         matched = true;
@@ -481,16 +577,18 @@ export class T3Workers {
       ready.push({ worker, id });
     }
     if (ready.length) this.save();
-    for (const item of ready) {
-      if (await this.confirm(item.worker, item.id, signal)) matched = true;
-    }
-    return matched ? this.workers.flatMap(w => w.outbox ?? []) : null;
+    const confirmed = await Promise.allSettled(ready.map(({worker, id}) => this.confirm(worker, id, signal)));
+    const failure = confirmed.find(r => r.status === "rejected");
+    const verified = confirmed.some(r => r.status === "fulfilled");
+    if (failure && !verified) throw failure.reason;
+    if (!matched && !verified) return null;
+    return { deferred: !!failure };
   }
 
   async tool(name: string, args: any, signal: AbortSignal, key: string): Promise<Out> {
     try {
       if (name === "spawn") return await this.spawn(args, signal, key);
-      if (name === "tell") return { text: await this.tell(args.name, args.message, signal, key), fail: false };
+      if (name === "tell") return { text: await this.tell(args.name, args.message, signal, key, args.mode), fail: false };
       if (name === "stop_agent") {
         if (!args.name) throw Error("Specify a worker name.");
         return { text: await this.cancel(args.name, signal), fail: false };

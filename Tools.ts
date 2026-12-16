@@ -37,7 +37,7 @@ import { Disk } from "./Disk.ts";
 import PROMPT from "./prompt.txt" with { type: "text" };
 import { EFFORTS, Pick } from "./Pick.ts";
 import type { Live } from "./View.ts";
-import type { HostTools } from "./Mcp.ts";
+import { boundMcpOutput, mcpOperation, type HostTools } from "./Mcp.ts";
 import { nativeSpecs, type T3Workers } from "./T3Workers.ts";
 import type { TurnView } from "./TurnView.ts";
 
@@ -97,7 +97,11 @@ type Hooks = {
 export type Tools = {
   // Embedded clients can use the project root directly, without a main/ subfolder.
   workspace?: boolean;
+  nativeHarness?: boolean;
   backgroundCommands?: boolean;
+  jobEvents?: boolean;
+  piBuilder?: boolean;
+  steeringPending?: () => boolean;
   turn?: TurnView;
   host?: HostTools;
   native?: T3Workers;
@@ -215,12 +219,13 @@ const BOSS: Spec[] = [
   spec("tell", "Send a message to an agent (a subagent or a computer task), by name. One at work reads it between its tool calls, and its report answers it; an idle one goes on from its chat, and its reply reaches you as a message \"[Name] reply\".", { name: STR, message: STR }, ["name", "message"]),
 ];
 const DEVICE = { device: { type: "string", description: "The name of the device to run on, one listed under Devices." } };
-function kit(who: string, workspace = false, backgroundCommands = false): Spec[] {
+function kit(who: string, workspace = false, backgroundCommands = false, jobEvents = false): Spec[] {
   return TOOLS.map((t) => {
     const schema = t.schema as { properties: object; required: string[] };
     if (t.name === "shell" && backgroundCommands) {
-      return spec("shell", t.info + " In T3, for long jobs that should keep running after your reply, set background to a short activity label. Prefer this over nohup, launchctl or &. Run the actual command in the foreground with output attached. T3 displays progress and exit status. The tool returns on launch, not completion. Stop or closing the provider ends the job. Paths are relative to the project root.",
-        { ...DEVICE, ...schema.properties, background: { type: "string", minLength: 1, maxLength: 100 } }, ["device", ...schema.required]);
+      return spec("shell", t.info + " In T3, for long jobs that should keep running after your reply, set background to a short activity label. Prefer this over nohup, launchctl or &. Run the actual command in the foreground with output attached. T3 displays progress and exit status. The tool returns on launch, not completion. Stop or closing the provider ends the job. Paths are relative to the project root." +
+        (jobEvents ? " Set wake:true with background for automatic follow-up on exit, including a one-shot event listener. The turn stays open and can receive corrections. Do not poll or relaunch it. Use wake:false to detach." : ""),
+        { ...DEVICE, ...schema.properties, ...(jobEvents ? {wake:{type:"boolean"}} : {}), background: { type: "string", minLength: 1, maxLength: 100 } }, ["device", ...schema.required]);
     }
     const info = t.info + (workspace ? " Paths are relative to the listed device's project root." :
       " It runs on the device named, in <work>/" + who + ", <work> being the work dir Devices lists for it.");
@@ -241,6 +246,14 @@ export namespace Tools {
     CHATS.set(key, tools);
     fs.mkdirSync(MAIN, { recursive: true });
     return tools;
+  }
+
+  // Only bind the private Codex URL during a model call. The normal
+  // per-turn URL and lifetime remain unchanged for all other clients.
+  export function bindCodex(tools: Tools, key: string) {
+    if (CHATS.has(key)) throw Error("Codex session already active.");
+    CHATS.set(key, tools);
+    return () => { if (CHATS.get(key) === tools) CHATS.delete(key); };
   }
 
   // this process's tools URL
@@ -353,10 +366,27 @@ export namespace Tools {
     return null;
   }
 
+  const builder = spec("pi_builder", "Delegate a self-contained implementation to Pi Builder · Opus 5.5 Medium when requested. Fresh in this project, no history, MCP or other workers. Include tests and constraints. No secrets. Completion is automatic.",
+    { task: STR }, ["task"]);
+
+  export function build(tools: Tools, task: string, signal: AbortSignal, id: string, background = false): Promise<Out> {
+    if (!tools.piBuilder || typeof task !== "string" || !task.trim())
+      return Promise.resolve({fail:true, text:"Pi Builder requires a connected Mac relay and a nonempty assignment."});
+    const follow = background && tools.jobEvents && tools.backgroundCommands;
+    return Tools.job(tools, "t3", {name:"pi_builder", cwd:"main", input:{
+      task:redact(task), ...(follow ? {background:"Pi Builder · Opus 5.5", wake:true} : {})
+    }}, signal, id);
+  }
+
   export function list(tools: Tools, who: string): Spec[] {
     if (who === "main") {
       const hands = !tools.workspace || Tools.opened(tools).some(([, device]) => Tools.hands(device));
-      return [...OWN, ...(tools.native ? nativeSpecs : BOSS), ...kit(who, tools.workspace, tools.backgroundCommands), ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
+      // In native mode local files belong to the CLI. Keep the Unii shell
+      // for T3 background jobs and all tools when another device is attached.
+      const workspace = kit(who, tools.workspace, tools.backgroundCommands, tools.jobEvents);
+      const local = tools.nativeHarness && Tools.opened(tools).every(([name]) => name === "t3");
+      const actions = local ? workspace.filter(t => t.name === "shell" && tools.backgroundCommands) : workspace;
+      return [...OWN, ...(tools.piBuilder ? [builder] : []), ...(tools.native ? nativeSpecs : BOSS), ...actions, ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
     }
     return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who, tools.workspace)];
   }
@@ -364,19 +394,29 @@ export namespace Tools {
   // id: a job's, if it starts one
   export async function call(tools: Tools, who: string, name: string, args: any, signal: AbortSignal, id: string): Promise<Out> {
     const mem = tools.mem;
+    const worker = who === "main" ? undefined : tools.agents.get(who);
+    const pending = worker ? worker.stop || worker.call?.pendingInput?.() : tools.steeringPending?.();
+    const steeringOk = ["zoom", "date", "read", "list_agents"].includes(name)
+      || (name === "mcp_list" && mcpOperation(name, args).steeringAllowed);
+    if (pending && !steeringOk)
+      return { fail:true, text:"A correction is queued. This action did not run. End this step to read the correction before taking further action." };
+    if (name === "pi_builder") return who === "main" ? Tools.build(tools, args.task, signal, id, true)
+      : {fail:true, text:"Only the orchestrator can launch Pi Builder."};
     if (who === "main" && tools.native) {
       if (nativeSpecs.some(t => t.name === name)) {
         if (name !== "tell" || !tools.agents.has(args.name)) return tools.native.tool(name, args, signal, id);
       }
       if (name === "mcp_call" && args.server === "t3-code") {
         const handled = await tools.native.intercept(args.tool, args.arguments ?? {}, signal, id);
-        if (handled) return handled;
+        if (handled) return boundMcpOutput(handled);
       }
     }
     switch (name) {
       case "mcp_list":
       case "mcp_call":
-        return who === "main" && tools.host ? tools.host.call(name, args, signal) : { text: "No T3 client connected.", fail: true };
+        return who === "main" && tools.host
+          ? boundMcpOutput(await tools.host.call(name, args, signal))
+          : { text: "No T3 client connected.", fail: true };
       case "zoom": {
         const id = String(args.id);
         const n = Number(args.n ?? 1);
@@ -605,7 +645,7 @@ export namespace Tools {
         agent.call = null;
         failed = !end.ok;
         agent.replies.push(end.ok ? end.text : "failed: " + end.text);
-        more = end.ok && end.left.length > 0;
+        more = !agent.stop && end.ok && end.left.length > 0;
       }
     } catch (err: any) {
       failed = true;
@@ -638,12 +678,12 @@ export namespace Tools {
         const system = Tools.system(SUB);
         const blocks = [...agent.view, Tools.devices(tools), log];
         const effort = role.effort ?? run.effort;
-        return { ...run, effort, system, blocks, searches: SEARCHES, server, bill, clientModel: tools.clientModel,
+        return { ...run, liveSteering: true, effort, system, blocks, searches: SEARCHES, server, bill, clientModel: tools.clientModel,
           service: "agent", meter: row => recordUsage(tools.mem.dir, row) };
       }
       case "hands": {
         const system = Tools.system(HANDS.replace("{device}", role.device));
-        return { ...run, system, blocks: [...agent.view, log], searches: 0, server, bill, clientModel: tools.clientModel,
+        return { ...run, liveSteering: true, system, blocks: [...agent.view, log], searches: 0, server, bill, clientModel: tools.clientModel,
           service: "computer", meter: row => recordUsage(tools.mem.dir, row) };
       }
     }

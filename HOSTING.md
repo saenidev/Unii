@@ -39,9 +39,11 @@ permission. Never run this test against the live account.
 
 Native Codex and Claude sessions keep their own transcripts. Their memory
 connector can retrieve the shared history and post explicit durable notes.
-It never records their whole sessions. The default Hermes profile reads a
-bounded view at startup and uses the same MCP tools. Other Hermes profiles
-are separate. The wiki remains an independent store of reviewed documents.
+It never records their whole sessions. The default Hermes profile uses Unii
+as its model provider, so its turns enter the same account as T3. Hermes
+still has a local session transcript and its own user profile. The built-in
+general memory store is disabled. Other Hermes profiles are separate. The wiki
+remains an independent store of reviewed documents.
 
 ### Tool surface
 
@@ -148,9 +150,7 @@ sizes are unchanged.
    loopback port 18792 on the VPS. Do not publish this port. Use the web
    client for streaming history imports over 64 MiB. The hosted web UI has
    no local Parakeet installation. Use the Mac T3 client for voice.
-6. The default Hermes provider is in `deploy/hermes/uniichat`. Set
-   `memory.provider` to `uniichat` and configure the local stdio MCP
-   command separately. Verify with `hermes memory status` and `hermes mcp list`.
+6. For the default Hermes profile follow the [Hermes setup](deploy/hermes/README.md).
 
 ### Migration and recovery
 

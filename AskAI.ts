@@ -89,6 +89,9 @@ export type Pay = (kind: Served, what: string, bytes?: number) => Bill;
 export type Inbox = { pending: Say[]; notify: () => void };
 export type Ask = Pick & {
   liveSteering?: boolean;
+  nativeHarness?: { computer?: boolean; view: number; context: number; scope: string };
+  warm?: { session: import("./WarmCodex.ts").WarmCodex; view: number; context?: number; scope: string;
+    bind: (key: string) => () => void };
   system    : string;
   blocks    : Block[];
   imgs?     : Img[];
@@ -111,8 +114,9 @@ type Cached = { until: number; ready: Promise<void> | null };
 export type Flight = { begun: () => void; end: () => void };
 
 export type Event =
+  | { $: "Context"; used: number; size: number }
   | { $: "Delta"; kind: Kind; text: string; fresh?: boolean }
-  | { $: "Entry"; kind: Kind; text: string; of?: string }; // of: the tool call it is or answers (a call is logged with its result)
+  | { $: "Entry"; kind: Kind; text: string; of?: string; commentary?: boolean }; // of: the tool call it is or answers (a call is logged with its result)
 
 // stop: who ended a call that failed (Agent.ts): the model (`fail`: it
 // answered, so the failure is its input's doing, a refusal or a stop

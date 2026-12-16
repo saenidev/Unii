@@ -25,6 +25,15 @@ export function providerTokens(u: any): Totals {
   const cached = amount(u?.cached_input_tokens ?? u?.cache_read_tokens ?? u?.cachedReadTokens);
   return { input: Math.max(0, amount(input) - cached), cached, output: amount(output), write: 0, samples: 1 };
 }
+// Antigravity 1.5+ excludes cache hits from inputTokens. Codex includes
+// them. Keeping both paths on the same convention avoids subtracting twice.
+export function antigravityTokens(u: any): Totals {
+  const values = providerTokens(u);
+  const write = Math.min(amount(u?.cachedWriteTokens), amount(u?.inputTokens));
+  return values.samples && Number.isFinite(u?.inputTokens)
+    ? {...values, input:amount(u.inputTokens) - write, write}
+    : values;
+}
 export function apiTokens(pick: Pick, u: Usage): Totals {
   if (!(u.input + u.output + u.read + u.write)) return emptyTotals();
   const microUsd = Price.rate(pick.model) ? Price.cost(pick.model, u) : undefined;
@@ -82,6 +91,7 @@ export function usageText(dir: string, arg: string, active = 0) {
   const line = (g: Group) => [
     g.calls + (g.calls === 1 ? " call" : " calls"), g.failures + " failed",
     ...(g.samples ? [g.input + " input", g.cached + " cached", g.write + " cache writes", g.output + " output tokens"] : []),
+    ...(g.calls ? [(g.ms / g.calls / 1000).toFixed(2) + "s mean wall time"] : []),
     ...(g.unmetered ? [g.unmetered + " without token data"] : []),
     ...(g.microUsd !== undefined ? ["~$" + (g.microUsd/1e6).toFixed(4) + " API equivalent where priced"] : []),
   ].join(" · ");

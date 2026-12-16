@@ -110,6 +110,7 @@ export type Wire<S> = {
   begun   : (ev: any) => boolean;
   step    : (st: S, ask: Ask) => Step;
   usage   : (st: S) => Usage;
+  context?: (st: S, ev: any, ask: Ask) => { used: number; size: number } | undefined;
 };
 
 // Constants
@@ -149,6 +150,7 @@ export namespace Agent {
     const at = Date.now();
     const run: Run = { ask, on, sent: [], abort: new AbortController(), end, totals: emptyTotals() };
     const inbox = { pending: run.sent, notify: () => {} };
+    let relayAccepted = 0;
     const send = (say: Say) => { run.sent.push(say); inbox.notify(); };
     const stop = () => {
       end.text = "stopped";
@@ -156,9 +158,21 @@ export namespace Agent {
     };
     const done = (async () => {
       try {
-        if (ask.clientModel && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
-          const remote = await ask.clientModel(ask, on, run.abort.signal, inbox);
-          if (typeof remote !== "string" && remote.consumed) run.sent.splice(0, remote.consumed);
+        if (ask.nativeHarness && (!ask.clientModel || !ask.liveSteering || ask.bill))
+          throw Error("Native harness needs a primary, self-hosted T3 prompt.");
+        if (ask.clientModel && (ask.nativeHarness || ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
+          const remote = await ask.clientModel(ask, event => {
+            if (event.$ === "Entry" && event.kind === "user" && relayAccepted < run.sent.length)
+              relayAccepted++;
+            on(event);
+          }, run.abort.signal, inbox);
+          if (typeof remote !== "string") {
+            const count = remote.consumed ?? 0;
+            if (!Number.isSafeInteger(count) || count < relayAccepted || count > run.sent.length)
+              throw Error("Inconsistent steering acknowledgement. Check /unii recover.");
+            run.sent.splice(0, count);
+            relayAccepted = 0;
+          }
           if (typeof remote !== "string") addTokens(run.totals, remote.usage);
           end.text = typeof remote === "string" ? remote : remote.text;
           end.ok = true;
@@ -177,13 +191,13 @@ export namespace Agent {
       }
       end.ok   = end.ok && !run.abort.signal.aborted;
       end.left = run.sent;
-      observed(ask, end.ok, end.text);
-      ask.meter?.({ ...run.totals, at, ms: Date.now() - at, ok: end.ok, model: ask.model, vendor: ask.vendor,
+      if (!ask.nativeHarness) observed(ask, end.ok, end.text);
+      ask.meter?.({ ...run.totals, at, ms: Date.now() - at, ok: end.ok, model: ask.model, vendor: ask.nativeHarness ? "native-" + (ask.vendor === "claude-api" ? "claude" : ask.vendor) : ask.vendor,
         service: ask.service ?? "chat", sourceBytes: ask.sourceBytes, outputBytes: end.ok ? Buffer.byteLength(end.text) : 0,
         inputBytes: ask.blocks.reduce((n,b) => n + Buffer.byteLength(b.text), Buffer.byteLength(ask.system)) });
       return end;
     })();
-    return { send, stop, done, pendingInput: () => run.sent.length };
+    return { send, stop, done, pendingInput: () => run.sent.length - relayAccepted };
   }
 
   export async function loop<S>(wire: Wire<S>, run: Run): Promise<void> {
@@ -454,7 +468,11 @@ export namespace Agent {
         if (wire.begun(ev)) {
           begun();
         }
-        if (wire.read(st, ev, on)) {
+        const done = wire.read(st, ev, on);
+        const context = wire.context?.(st, ev, ask);
+        if (context && !run.abort.signal.aborted)
+          run.on({ $: "Context", ...context });
+        if (done) {
           read.done = true;
           const step = wire.step(st, ask);
           return step.stop === "fail" || step.stop === "busy" ? Agent.fail(step.why, seen, step.stop) : step;

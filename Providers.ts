@@ -12,10 +12,11 @@ export function configured(current: Pick) {
     current.vendor === vendor && current.model === model.label ? current : Pick.on(current, vendor, model));
 }
 
-export async function health(picks: Pick[], client?: ProbeClient, refresh = false) {
+export async function health(picks: Pick[], client?: ProbeClient, refresh = false, native = false) {
   const remote = !!client || process.env.UNII_REQUIRE_CLIENT_MODELS === "1";
-  const here = picks.filter(p => !remote || !relayModel(p));
-  const there = picks.filter(p => remote && relayModel(p));
+  const relayedPick = (p:Pick) => remote && (relayModel(p) || (native && p.vendor === "codex"));
+  const here = picks.filter(p => !relayedPick(p));
+  const there = picks.filter(relayedPick);
   const [local, relayed] = await Promise.all([
     probe(here, { proxy: Anthropic.wire.url, key:config.KEYS.anthropic, openai: !!config.KEYS.openai }, refresh),
     !there.length ? [] : client
@@ -26,9 +27,9 @@ export async function health(picks: Pick[], client?: ProbeClient, refresh = fals
   return picks.map(p => rows.find(r => r.model === p.model) ?? {model:p.model,state:"unknown" as const,windows:[]});
 }
 
-export async function preflight(pick: Pick, client?: ProbeClient) {
+export async function preflight(pick: Pick, client?: ProbeClient, native = false) {
   if (process.env.UNII_PREFLIGHT !== "1") return;
-  const [row] = await health([pick], client);
+  const [row] = await health([pick], client, false, native);
   const why = unavailable(row);
   if (why) throw Error(why);
 }

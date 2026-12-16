@@ -267,3 +267,215 @@ test("failed T3 call preserves pending input without starting another prompt", a
   const {checkpoints} = await import("./Recovery.ts");
   expect(checkpoints(mem.dir).find(row=>row.session===sessionId)?.state).toBe("failed");
 });
+
+test("context is a session usage update without transcript output", async () => {
+  AskAI.ask = (_ask, on) => {
+    const [call, feed] = AskAI.tie(on, undefined, () => {}, () => {});
+    queueMicrotask(() => {
+      for (let i=0;i<3;i++) feed.on({ $: "Context", used: 42000, size: 200000 });
+      feed.on({ $: "Entry", kind: "unii", text: "done" });
+      feed.end({ ok: true, text: "done", left: [] });
+    });
+    return call;
+  };
+  const sessionId = (await create()).id;
+  await api.handle("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] });
+  const updates = sent.map(m => m.params).filter(p => p.update.sessionUpdate === "usage_update");
+  expect(updates).toEqual([{ sessionId, update: { sessionUpdate: "usage_update", used: 42000, size: 200000 } }]);
+  expect(sent.map(m => m.params.update.content?.text).join("")).toBe("done");
+});
+
+test("an unrelated success cannot erase interrupted work, and recovery keeps the original anchor", async () => {
+  const { checkpoints } = await import("./Recovery.ts");
+  const s = await create();
+  const dir = s.open().mem.dir;
+  s.detach();
+  let fail = true;
+  let latest = "";
+  AskAI.ask = (ask,on) => {
+    const [call,feed] = AskAI.tie(on,undefined,()=>{},()=>{});
+    if (ask.liveSteering) latest = ask.blocks.at(-1)!.text;
+    queueMicrotask(() => {
+      if (ask.liveSteering) feed.on({$:"Entry",kind:"echo",text:"operation already ran"});
+      feed.end({ok:!ask.liveSteering || !fail,text:"fixture",left:[]});
+    });
+    return call;
+  };
+  const rows = () => checkpoints(dir).filter(r=>r.session===s.id);
+  const run = (text:string) => s.prompt([{type:"text",text}]);
+  await expect(run("first task")).rejects.toThrow("No reply");
+  const original = rows()[0];
+  expect(original.lastResult).toBeGreaterThan(original.anchor!);
+  fail = false;
+  await run("second independent task");
+  expect(rows()).toEqual([original]);
+  fail = true;
+  await expect(run("/unii recover resume turn")).rejects.toThrow("No reply");
+  expect(latest).toContain("Last result #" + original.lastResult);
+  expect(rows()[0].anchor).toBe(original.anchor);
+  expect(JSON.stringify(rows())).not.toContain("operation already ran");
+  await expect(run("third independent task")).rejects.toThrow();
+  expect(rows()).toHaveLength(2);
+  fail = false;
+  await run("/unii recover resume turn #" + original.anchor);
+  expect(latest).toContain("starts at #" + original.anchor);
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].anchor).not.toBe(original.anchor);
+});
+
+test("a followed job wakes its own open prompt exactly once and ignores stale completions", async () => {
+  const {sessionId} = await api.handle("session/new",{cwd,_meta:{
+    uniiRemote:true,uniiClientTools:true,uniiBackgroundCommands:true,uniiJobEvents:true,
+  }}) as {sessionId:string};
+  const s = api.sessions.get(sessionId)!;
+  await s.prompt([{type:"text",text:"/unii events on"}]);
+  expect(s.followJobs).toBe(true);
+  const finish = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const calls:string[] = [];
+  AskAI.ask = (ask,on) => {
+    const [call,feed] = AskAI.tie(on,undefined,()=>{},()=>{});
+    if (!ask.liveSteering) { feed.end({ok:true,text:"fixture",left:[]}); return call; }
+    calls.push(ask.blocks.at(-1)!.text);
+    started.resolve();
+    void finish.promise.then(()=> feed.end({ok:true,text:"done",left:[]}));
+    return call;
+  };
+  const turn = s.prompt([{type:"text",text:"initial task"}]);
+  await started.promise;
+  const job = Tools.job(s.chat!.tools,"t3",{name:"shell",input:{command:"echo result",background:"generic source"},cwd:"main"},
+    new AbortController().signal,"job");
+  const op = sent.findLast(m=>m.op==="clientJob");
+  expect(typeof op.input.token).toBe("string");
+  await api.receive({local:"operationResult",id:op.id,value:{text:"started",fail:false,token:op.input.token}});
+  expect((await job).text).toContain("automatically");
+  finish.resolve();
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  expect(s.workStatus()).toContain("followed commands 1");
+  const event = {local:"jobEvent",sessionId,token:op.input.token,out:{text:"sample output",fail:false}};
+  await api.receive({...event,sessionId:"another-session"});
+  await api.receive({...event,token:"stale"});
+  expect(s.workStatus()).toContain("followed commands 1");
+  await api.receive(event);
+  await api.receive(event);
+  expect(await turn).toEqual({stopReason:"end_turn"});
+  await api.receive(event);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toContain("Review tool output #");
+  expect(calls[1]).not.toContain("sample output");
+});
+
+test("all chat routes fence new side effects while a correction is pending and Stop releases them", async () => {
+  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.5","fable-5.2","gemini-4-neon","gemini-pro-orchestrator-neon","agy-opus-5.5"]) {
+    const s = await create();
+    await api.handle("session/set_model",{sessionId:s.id,modelId});
+    let pending = 0;
+    const ready = Promise.withResolvers<void>();
+    AskAI.ask = (ask,on) => {
+      const [call,feed] = AskAI.tie(on,undefined,()=>pending++,()=>feed.end({ok:false,text:"stopped",left:[]}));
+      if (!ask.liveSteering) feed.end({ok:true,text:"fixture",left:[]});
+      else ready.resolve();
+      call.pendingInput = () => pending;
+      return call;
+    };
+    const prompt = s.prompt([{type:"text",text:"begin"}]);
+    await ready.promise;
+    await s.steer("change the plan");
+    const result = await Tools.call(s.chat!.tools,"main","shell",{device:"t3",command:"exit 1"},new AbortController().signal,"job");
+    expect(result.fail).toBe(true);
+    expect(result.text).toContain("did not run");
+    expect(s.jobs.size).toBe(0);
+    s.cancel();
+    expect(await prompt).toEqual({stopReason:"cancelled"});
+  }
+});
+
+test("T3 lists model names without service prefixes and preserves route IDs", async () => {
+  const setup = await api.handle("session/new", { cwd }) as any;
+  const names = new Map(setup.models.availableModels.map((m: any) => [m.modelId, m.name]));
+  for (const [id, name] of Object.entries({
+    "gpt-6.3-astra": "GPT-6.3 Astra", "gpt-6.2-sol": "GPT-6.2 Sol",
+    "opus-5.5": "Claude Opus 5.5", "fable-5.2": "Claude Fable 5.2",
+    "gemini-4-neon": "Gemini 4 Neon", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)", "agy-opus-5.5": "Opus 5.5",
+  })) {
+    expect(names.get(id)).toBe(name);
+    expect(setup.configOptions[0].options).toContainEqual({ value: id, name });
+  }
+});
+
+test("streaming sends the first text immediately and preserves order across tools and sessions", async () => {
+  const { streamUpdates } = await import("./Acp.ts");
+  const frames: any[] = [];
+  const send = streamUpdates(frame => frames.push(frame));
+  const chunk = (sessionId:string, text:string) => send({method:"session/update", params:{
+    sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text}}}});
+  chunk("a","first");
+  expect(frames).toHaveLength(1);
+  for (let i=0;i<500;i++) chunk("a","x");
+  send({method:"session/request_permission"});
+  expect(frames.length).toBeLessThan(20);
+  expect(frames.at(-1).method).toBe("session/request_permission");
+  chunk("b","next");
+  chunk("b"," more");
+  chunk("a","again");
+  chunk("a"," last");
+  await Bun.sleep(25);
+  const text = (id:string) => frames.filter(m=>m.params?.sessionId===id).map(m=>m.params.update.content.text).join("");
+  expect(text("a")).toBe("first"+"x".repeat(500)+"again last");
+  expect(text("b")).toBe("next more");
+  expect(frames.at(-1).params.sessionId).toBe("a");
+});
+
+test("Pi Builder is a Mac-only selection and leaves the chat model intact", async () => {
+  const local = await create();
+  const select = (sessionId:string, modelId:string) => api.handle("session/set_model",{sessionId,modelId});
+  await expect(select(local.id,"pi-builder")).rejects.toThrow("Mac relay");
+  const setup:any = await api.handle("session/new",{cwd,_meta:{uniiRemote:true,uniiClientTools:true,uniiMac:true,uniiPiBuilder:true}});
+  const id = setup.sessionId;
+  expect(setup.configOptions[0].options).toContainEqual({value:"pi-builder",name:"Pi Builder · Opus 5.5"});
+  const session = api.sessions.get(id)!;
+  const before = session.pick;
+  await select(id,"pi-builder");
+  expect(session.pick).toEqual(before);
+  await expect(session.prompt([{type:"image"}])).rejects.toThrow("text assignment");
+  await select(id,"gemini-pro-orchestrator-neon");
+  expect(session.builderSelected).toBe(false);
+  expect(session.pick.model).toBe("gemini-pro-orchestrator-neon");
+});
+
+test("mixed-version relays gate batch tools and resource reads off older relays", async () => {
+  const make = async (meta: object) => {
+    const data = await api.handle("session/new", { cwd, _meta: meta, mcpServers: [{ name: "fixture" }] }) as { sessionId: string };
+    return api.sessions.get(data.sessionId)!;
+  };
+  const legacy = await make({ uniiRemote: true, uniiClientTools: false });
+  const oldClient = await make({ uniiRemote: true, uniiClientTools: true });
+  const v2 = await make({ uniiRemote: true, uniiClientTools: true, uniiMcpV2: true });
+
+  expect((legacy.host.specs()[0].schema as any).properties.tools).toBeUndefined();
+  expect((legacy.host.specs()[0].schema as any).properties.resource).toBeUndefined();
+  expect((oldClient.host.specs()[0].schema as any).properties.tools).toBeUndefined();
+  expect((v2.host.specs()[0].schema as any).properties.tools).toBeDefined();
+  expect((v2.host.specs()[0].schema as any).properties.resource).toBeDefined();
+
+  sent.length = 0;
+  const ctrl = new AbortController();
+  const r1 = await legacy.host.call("mcp_list", { server: "fixture", tools: ["a"] }, ctrl.signal);
+  const r2 = await oldClient.host.call("mcp_list", { server: "fixture", resource: "fixture://guide" }, ctrl.signal);
+  expect(r1.fail).toBe(true);
+  expect(r1.text).toContain("updated Mac relay");
+  expect(r2.fail).toBe(true);
+  expect(r2.text).toContain("updated Mac relay");
+  expect(sent).toHaveLength(0);
+});
+
+test("pending steering allows mcp_list discovery but blocks MCP resource reads", async () => {
+  const data = await api.handle("session/new", { cwd, mcpServers: [{ name: "fixture" }] }) as { sessionId: string };
+  const s = api.sessions.get(data.sessionId)!;
+  const { tools } = s.open();
+  tools.steeringPending = () => true;
+  const ctrl = new AbortController();
+  const res = await Tools.call(tools, "main", "mcp_list", { server: "fixture", resource: "fixture://guide" }, ctrl.signal, "r1");
+  expect(res.fail).toBe(true);
+  expect(res.text).toContain("A correction is queued");
+});

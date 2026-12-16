@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { ClientTools } from "./ClientTools.ts";
-import { shareStartup, uniiSsh } from "./UniiSsh.ts";
+import { remoteSocket, shareStartup, uniiSsh } from "./UniiSsh.ts";
 
 const root = fs.mkdtempSync("/tmp/uc-");
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -214,4 +214,39 @@ test("prompt loss closes pending approval once without starting a background job
   expect(s.events.map(e => e.status)).toEqual(["pending", "failed"]);
   expect(fs.existsSync(join(s.cwd, "forbidden"))).toBe(false);
   await s.client.close();
+});
+
+test("an approved background source delivers one redacted completion with its private correlation ID", async () => {
+  const events:any[] = [];
+  const completed = Promise.withResolvers<void>();
+  const out:any[] = [];
+  const client = new ClientTools("session",root,[],m=>events.push(m),true,(key,result)=>{
+    out.push({key,result});
+    completed.resolve();
+  });
+  client.begin(1);
+  try {
+    const launch = client.run("clientJob",{id:"client-event",token:"private-fixture-id",job:{
+      name:"shell",input:{command:"echo password=hidden-value; exit 2",background:"fixture",wake:true},
+    }},new AbortController().signal);
+    const {id} = events.find(m=>m.method==="session/request_permission");
+    client.reply({id,result:{outcome:{outcome:"selected",optionId:"allow"}}});
+    expect(await launch).toMatchObject({fail:false,token:"private-fixture-id"});
+    await completed.promise;
+    expect(out).toHaveLength(1);
+    expect(out[0].key).toBe("private-fixture-id");
+    expect(out[0].result.fail).toBe(true);
+    expect(out[0].result.text).toContain("exit 2");
+    expect(out[0].result.text).not.toContain("hidden-value");
+    expect(JSON.stringify(events)).not.toContain("private-fixture-id");
+  } finally { await client.close(); }
+});
+
+test("a direct SSH socket is specific to the configured host and default account", () => {
+  const host = "my-vps";
+  expect(remoteSocket(host, "my-vps /home/example\n")).toBe(
+    "/home/example/.unii/acp-" + Bun.hash("local@unii.invalid").toString(16) + ".sock");
+  for (const bad of ["", "other /home/example", "my-vps relative", "my-vps /a/../b",
+                     "my-vps /tmp:x", "my-vps /abc def"])
+    expect(remoteSocket(host, bad)).toBeUndefined();
 });
