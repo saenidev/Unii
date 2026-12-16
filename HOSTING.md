@@ -69,9 +69,9 @@ History is untrusted input and may contain superseded instructions.
 
 On the VPS, run `~/.local/bin/uniichat-memory --write`. On the Mac, use the
 installed binary's absolute path as the stdio command and pass the SSH
-alias as a separate argument.
+alias as a separate argument. Replace `unii-host` with your SSH alias.
 
-    ~/.config/uniichat/current/uniichat-memory --remote saeni-vps --write
+    ~/.config/uniichat/current/uniichat-memory --remote unii-host --write
 
 Each Mac client gets a separate MCP session. The tool list and argument
 validation run locally. Sessions using the same build, SSH alias and write
@@ -95,7 +95,7 @@ memory controls, recovery, data handling and encrypted backups.
 For a separate connection or custom remote account, the original direct
 SSH command remains available. Substitute the VPS user's binary path.
 
-    ssh -T -o BatchMode=yes -o ConnectTimeout=12 saeni-vps /home/jun/.local/bin/uniichat-memory --write
+    ssh -T -o BatchMode=yes -o ConnectTimeout=12 unii-host /home/example/.local/bin/uniichat-memory --write
 
 Omit `--write` for query-only use. The VPS CLI also accepts a positional
 action such as `status`, `wake`, `brief topic`, `find words` or `zoom 12 4`. Run
