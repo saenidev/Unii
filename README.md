@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
+  <a href="#what-i-changed">What I changed</a> ·
   <a href="#how-memory-works">Memory</a> ·
   <a href="T3.md">T3 Code</a> ·
   <a href="HOSTING.md">Hosting &amp; MCP</a> ·
@@ -19,7 +20,7 @@
   <a href="HOSTING.md"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-b5b8ff?style=flat-square&amp;labelColor=192338"></a>
 </p>
 
-I built Unii on [Victor Taelin](https://github.com/VictorTaelin)’s [UniiChat](https://github.com/VictorTaelin/uniichat), drawing on his [OptMem](https://github.com/VictorTaelin/OptMem) project. Victor built the continuous chat and its memory tree. I extended that same memory across parallel T3 Code threads and external agents. [See the feature credits ↓](#feature-credits)
+I built Unii on [Victor Taelin](https://github.com/VictorTaelin)’s [UniiChat](https://github.com/VictorTaelin/uniichat), drawing on his [OptMem](https://github.com/VictorTaelin/OptMem) project. I kept Victor’s memory tree and changed how concurrent sessions read it, how agents find decisions, and how Unii recovers from interruptions. [Feature credits ↓](#feature-credits)
 
 Decide how exports should handle time zones in a browser chat. A week later, open a fresh T3 thread and ask, *“Why did we choose UTC?”* Unii can find the discussion, open the original exchange, and use it while you work on the exporter.
 
@@ -50,6 +51,32 @@ Open **[127.0.0.1:8788](http://127.0.0.1:8788)** and enter your email. With no m
 | Codex, Claude Code or another MCP client | [Connect to memory over stdio](HOSTING.md#tool-surface). Omit `--write` for read-only access. |
 | A private server | [Run a single account host](HOSTING.md) and [plan backups](HARNESS.md) |
 | Your past conversations | [Import Claude or ChatGPT history](T3.md#import) |
+
+## What I changed
+
+I wanted to run two T3 Code threads at once without either one mistaking the other’s unfinished work for a decision. That shaped how I extended UniiChat.
+
+### One shared history, a stable view for each turn
+
+Suppose one thread is testing a switch from UTC to local time while another writes the export guide. The writing thread starts with the last completed discussion and sees its own work as it goes. If the experiment finishes halfway through the draft, its result becomes available on the writer’s next prompt.
+
+[TurnView](TurnView.ts) makes this work even when a summary mixes completed and unfinished messages. It opens just the affected branches and keeps the original message IDs. Each thread also has its own model, goal, approvals, and stop control.
+
+Only T3 Code supports simultaneous prompts. Threads still share account history and can edit the same files. [How sharing works →](T3.md#what-is-shared)
+
+### Finding and correcting decisions
+
+[Project-aware recall](MemoryFocus.ts) ranks relevant messages from the history visible to the turn. [Search](MemoryScan.ts) can scan the original text even when a summary leaves out a detail. Other agents can look up the same message IDs through the [MCP connector](HOSTING.md#tool-surface).
+
+If the team later adopts local time, you can mark the UTC decision as superseded. [Memory rules](MemoryRules.ts) point readers to the replacement and suppress older summaries that could repeat the stale decision. The original stays on disk, so the change is reversible.
+
+### Tool approvals and recovery
+
+| Situation | How Unii responds |
+| --- | --- |
+| The connection drops after you send a command | [The client](Continuity.ts) restores session settings without automatically repeating work that may already have run. Use [`/unii recover`](HARNESS.md#reconnect-and-recover) to inspect it. |
+| A tool needs access to your machine | [The T3 client](ClientTools.ts) checks approval on the machine that runs the action. An “Allow once” reply applies only to that request in that turn. |
+| A disk flush fails during overlapping writes | [The storage layer](Disk.ts) reports the failure and keeps the affected files queued for retry. Each caller waits for the batch that covers its writes. |
 
 ## How memory works
 
