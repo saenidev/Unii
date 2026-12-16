@@ -9,8 +9,7 @@ import { KEYS } from "./Config.ts";
 import { configureClaude } from "./LocalClaude.ts";
 import { localRelay, remote } from "./Remote.ts";
 
-// The VPS has the account but no working Claude login. Forward only the
-// inference request over the user's existing SSH connection, never a token.
+// For a remote Claude login, forward only the inference request over SSH.
 function macClaude(host: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host)) throw Error("Use an SSH alias.");
   return async (ask: Ask, signal: AbortSignal) => {

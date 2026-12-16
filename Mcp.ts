@@ -1,5 +1,8 @@
 // Host tools are offered only to the active T3 turn. Keep transport secrets
 // in memory and discover tool schemas on demand instead of filling the chat.
+import { readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { containsSecret, redact } from "./Privacy.ts";
@@ -418,16 +421,27 @@ async function paginate<T>(
 
 type Approval = boolean | ((out: Out) => void);
 
-// Only static text goes into the turn prompt. Unrecognized names stay in the
-// server enum, and even known servers connect only on the first request.
-const serverHints = new Map([
-  ["agenda", "objectives, routines, day plans and Pomodoros"],
-  ["flights", "flight fares and itineraries"],
-  ["geo", "US rentals, neighborhoods, commutes and budgets"],
-  ["sure", "accounts, transactions and net worth"],
-  ["t3-code", "T3 projects, threads and development tools"],
-  ["whoop", "sleep, recovery, strain and workouts"],
-]);
+// Hints are trusted host configuration. Never take prompt text from a
+// workspace, a transport definition or the server's self-description.
+export function readServerHints(file?: string) {
+  const hints = new Map([["t3-code", "T3 projects, threads and development tools"]]);
+  if (!file && process.env.UNII_TEST_ISOLATED) return hints;
+  file ??= join(homedir(), ".config/uniichat/integrations.json");
+  try {
+    const info = statSync(file);
+    if (!info.isFile() || info.size > 16384 || info.uid !== process.getuid?.() || (info.mode & 0o077)) return hints;
+    const entries = JSON.parse(readFileSync(file, "utf8"))?.mcpHints;
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) return hints;
+    for (const [name, text] of Object.entries(entries)) {
+      if (hints.size >= 17) break;
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) || hints.has(name) ||
+          typeof text !== "string" || !text.trim() || text.length > 120 ||
+          /[\p{C}\p{Zl}\p{Zp}<>]/u.test(text) || containsSecret(name + " " + text)) continue;
+      hints.set(name, text.trim());
+    }
+  } catch { /* Missing or malformed optional configuration leaves built-ins only. */ }
+  return hints;
+}
 
 export class HostTools {
   // The scoped client owns both the T3 approval prompt and the MCP client.
@@ -445,10 +459,12 @@ export class HostTools {
     this.servers = [...unique.values()].sort((a, b) => codePointOrder(a.name, b.name));
   }
 
-  discoveryHint() {
+  private hints?: ReadonlyMap<string, string>;
+  discoveryHint(serverHints?: ReadonlyMap<string, string>) {
     if (!this.servers.length) return "";
+    const descriptions = serverHints ?? (this.hints ??= readServerHints());
     const hints = this.servers.flatMap(({ name }) => {
-      const hint = serverHints.get(name);
+      const hint = descriptions.get(name);
       return hint ? [name + " (" + hint + ")"] : [];
     });
     return [

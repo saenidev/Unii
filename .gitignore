@@ -8,3 +8,4 @@ dist/
 unii-memory.json
 *.db*
 *.bun-build
+/integrations.json

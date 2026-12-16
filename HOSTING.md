@@ -2,11 +2,40 @@
 
 ## One account, one writer
 
-The VPS owns the live account. Its systemd user service runs the web UI
-and ACP on one process. The web port is loopback-only behind Tailscale Serve
-HTTPS on 8788. T3's Mac client reaches the private account socket over SSH.
-The account name defaults to `local@unii.invalid`. The old Mac data is a
-rollback copy. Never run both hosts against diverging live stores.
+Choose one machine to own the live account. You can run Unii locally
+or use the [example Linux user service](deploy/uniichat.service) for a
+remote host. It serves the web UI and ACP in one process. Keep the web
+port on loopback behind a private HTTPS proxy and connect the Mac to the
+account socket over SSH. Never run two writers against diverging stores.
+
+### Optional service descriptions
+
+T3 manages MCP connections and credentials. Unii can add a short hint to
+the model prompt for each enabled service. The only built-in hint is for
+T3 Code. A server without a hint is still discoverable by name.
+
+On the **account host**, create `~/.config/uniichat/integrations.json`
+outside the checkout. Use the exact server names configured in T3.
+
+```json
+{
+  "mcpHints": {
+    "manuals": "Product documentation and release notes",
+    "issues": "Bug reports and release milestones"
+  }
+}
+```
+
+Set `chmod 600 ~/.config/uniichat/integrations.json` and start a fresh
+ACP session. Use a regular file owned by the account running Unii, up
+to 16 KiB. Up to 16 custom descriptions are supported, each on one line
+of at most 120 characters. Missing, invalid or overly permissive files
+leave the built-in hint in place. Only enabled servers receive hints.
+
+**Descriptions go to the model.** Include no credentials, private URLs,
+personal data or instructions. The file cannot register a server or grant
+access. This is separate from the [memory connector](#tool-surface),
+which lets external clients query Unii.
 
 ### T3 delegation
 
@@ -37,13 +66,11 @@ calls and synthetic files in two new directories beside the test home.
 The second client must finish its file read before the first is granted
 permission. Never run this test against the live account.
 
-Native Codex and Claude sessions keep their own transcripts. Their memory
-connector can retrieve the shared history and post explicit durable notes.
-It never records their whole sessions. The default Hermes profile uses Unii
-as its model provider, so its turns enter the same account as T3. Hermes
-still has a local session transcript and its own user profile. The built-in
-general memory store is disabled. Other Hermes profiles are separate. The wiki
-remains an independent store of reviewed documents.
+Standalone clients using the memory connector keep their own transcripts.
+They can retrieve shared history and, with write access, record explicit
+notes. The connector does not import their sessions. If you instead set
+Unii as the [Hermes model provider](deploy/hermes/README.md), primary
+Hermes turns enter the same account history as T3.
 
 ### Tool surface
 
@@ -82,8 +109,8 @@ listens on a user-only Unix socket in `~/.config/uniichat/mcp` and stops
 three minutes after the last client disconnects. A cold connection still
 needs SSH authentication. Test availability with `uniichat_status`.
 
-Every memory call goes to the VPS. The relay never serves a stored answer
-or falls back to the Mac rollback copy. When the link drops, the next
+In remote mode, every memory call goes to the account host. The relay
+never serves a stored answer or falls back to a local copy. When the link drops, the next
 request can reconnect. An interrupted read can retry once. A write never
 replays automatically. If a note loses its acknowledgement, retry with
 the same text and project so the host can deduplicate it. For an edit,
@@ -129,19 +156,18 @@ sizes are unchanged.
 1. Install the pinned dependencies with Bun and run `bun run check` on each
    machine. The three executables land in `dist/`. Install them privately
    on the VPS in `~/.local/bin`. Keep the host and relay builds in sync.
-2. The private VPS service uses `deploy/uniichat.service` and a mode-0600
-   `~/.config/uniichat/host.env` setting `UNII_SITE=https://<private-vps-hostname>:8788`.
-   The service uses the default account, restricts web sign-in to it,
-   and writes private logs to the data directory. Use an existing tailnet
-   HTTPS proxy to loopback port 8788. Do not enable public exposure.
-3. The VPS uses its ChatGPT login for Astra and Sol. A service-local
-   Codex 0.177.3 installation in `~/.local/share/uniichat/runtime` takes
-   priority over a legacy global executable. Sol handles up to two background
-   summaries at once. The profile expects the existing CLIProxyAPI hub file
-   at `~/.cli-proxy-api/hub-keys.env`. Keep it and all logins out of Git.
-4. Enable the user service and lingering. Use `systemctl --user status
-   uniichat.service` for health. Use the T3 project's private sign-in action
-   to issue a short-lived browser login link. Do not share this link.
+2. Copy the example service into `~/.config/systemd/user/`. Create a
+   mode-0600 `~/.config/uniichat/host.env` with
+   `UNII_SITE=https://<private-hostname>:8788`. Route private HTTPS to
+   loopback. Review the allowed account and resource limits in the unit.
+3. Sign in to Codex on the host for the example subscription profile.
+   Set `UNII_COMPACTOR` to a model available on the host. The sample unit
+   uses Sol for up to two summaries at once. For Claude, see the
+   [Mac client requirements](T3.md#build-and-install-the-mac-client).
+4. Run `systemctl --user daemon-reload` and
+   `systemctl --user enable --now uniichat.service`. Check with
+   `systemctl --user status uniichat.service`. Enable lingering if the
+   service must run after logout. Keep sign-in links private.
 5. Install the Mac release with `bun --no-env-file Install.ts`. Put a single
    SSH alias in `~/.config/uniichat/remote` before starting the provider.
    The relay runs approved workspace jobs, T3 MCP clients, file attachments,
@@ -150,7 +176,7 @@ sizes are unchanged.
    loopback port 18792 on the VPS. Do not publish this port. Use the web
    client for streaming history imports over 64 MiB. The hosted web UI has
    no local Parakeet installation. Use the Mac T3 client for voice.
-6. For the default Hermes profile follow the [Hermes setup](deploy/hermes/README.md).
+6. To connect Hermes, follow the [Hermes setup](deploy/hermes/README.md).
 
 ### Migration and recovery
 

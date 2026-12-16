@@ -5,6 +5,10 @@ the web composer, terminal and T3 Code when Unii is the selected provider.
 They go straight to the account host, so a status check or memory edit
 doesn't start a model turn. Resuming work can start a turn.
 
+In T3, use `/unii harness status` to see **MCP only** or **Native** for each
+provider. The [T3 guide](T3.md#choose-the-execution-mode) covers switching
+modes, [Mac control](T3.md#device-access) and [Pi Builder](T3.md#pi-builder).
+
 ## Find and edit a memory
 
 Use `/unii recall <topic>` to find an entry and its ID. A single account
@@ -49,7 +53,7 @@ for a correction or `replacement` for supersession. On the host, use
   on the selected route. Uncertain status still permits an attempt. Model
   and effort choices never change automatically.
 - ChatGPT uses the host's signed-in Codex CLI. Antigravity and Claude use the
-  Mac client in this deployment. In the standalone hosted browser or terminal
+  Mac client in the hosted T3 profile. In the standalone hosted browser or terminal
   those routes say **needs Mac**. Claude's proxy reports its catalog and
   aggregate profile expiry. It can refresh expired profiles, and doesn't
   expose an authoritative subscription balance through that catalog.
@@ -98,14 +102,9 @@ The host reports storage sync failures. If a note lost its acknowledgement,
 retry with identical text and project. The writer checks for the original
 record before acknowledging a duplicate.
 
-The installed VPS uses its existing weekly Restic backup job. The Unii
-helper runs first and writes a separate encrypted snapshot tagged `unii`.
-The existing sync folder replicates the encrypted repository to the Mac.
-The general backup and restore drill select their own `weekly` tag.
-Unii snapshots are retained independently. Monitor storage and keep the
-Restic password file separate from the encrypted repository.
-
-For another deployment, install `deploy/unii-backup.py` as `unii-backup`.
+For encrypted snapshots, install [the backup helper](deploy/unii-backup.py)
+as `unii-backup`. It tags snapshots `unii`. Choose a schedule and retention
+policy and keep the Restic password file separate from the repository.
 Set `RESTIC_REPOSITORY` and `RESTIC_PASSWORD_FILE` for the existing encrypted
 repository. No password belongs in an argument or in Git.
 

@@ -15,21 +15,26 @@ under its normal permissions. Replies are buffered until the call completes.
 Other models use the Hermes ACP text tool protocol. T3-specific steering,
 background jobs and slash commands are outside this adapter.
 
-The Mac connects to the VPS account over its existing Unii SSH alias.
-The VPS connects locally to the account socket. The default on the VPS
-is `local` in `~/.config/uniichat/hermes-claude-host`. Each machine uses its
-own Claude Code login through its loopback hub on port 8317. To use the Mac
-for inference instead, set the file to its SSH alias and reload the provider.
-The VPS Agent Proxy service is disabled. Explicit Anthropic
-aliases, helper models and the screen planner use the VPS loopback hub
-directly. Sophia uses its own Codex login and separate memory. When the
-Mac relay is selected and the Mac is offline, choose Astra or Sol on the VPS.
+On macOS, set `~/.config/uniichat/remote` to the SSH alias of the account
+host. On Linux, the relay uses the local account socket. Claude runs
+locally by default. To run it on a Mac instead, put the Mac SSH alias in
+`~/.config/uniichat/hermes-claude-host` on Linux and reload the provider.
+Set the file to `local` to switch back.
+
+## Optional hook context
+
+If a trusted hook appends a single line such as `[project] Build ready`
+after a blank line, add `"hermesContextTag": "project"` at the top level
+of the [private integrations file](../../HOSTING.md#optional-service-descriptions)
+on the machine running Hermes. The adapter sends that line to the model
+as transient context and keeps it out of the stored user message.
+Leave the setting out to keep the entire message. Pick a distinctive
+tag because matching user-written suffixes receive the same treatment.
 
 ## Install
 
 Build on each machine from the Unii checkout with dependencies installed.
-Run the signing commands on macOS only. Install the Mac relay before the
-VPS relay. Use the existing SSH alias for the Mac on the VPS only.
+Run the signing commands on macOS only. Install the relay on each machine that will run it.
 
     bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig Hermes.ts --outfile dist/uniichat-hermes
     codesign --force --sign - --identifier dev.uniichat.hermes --preserve-metadata=entitlements dist/uniichat-hermes

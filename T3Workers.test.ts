@@ -480,27 +480,27 @@ test("cross-project and cross-environment delegate_task stays nested and forward
     server: "t3-code",
     tool: "delegate_task",
     arguments: {
-      task: "optimize geo mcp",
+      task: "optimize the search index",
       isolation: "worktree",
-      target: { providerInstanceId: "codex", model: "gpt-6.3-astra", projectId: "proj-sf-map" },
+      target: { providerInstanceId: "codex", model: "gpt-6.3-astra", projectId: "proj-search" },
     },
   });
   expect(localCross.fail).toBe(false);
   const firstLaunch = x.calls.filter((c) => c.tool === "delegate_task")[0].input;
-  expect(firstLaunch.target.projectId).toBe("proj-sf-map");
+  expect(firstLaunch.target.projectId).toBe("proj-search");
   expect(firstLaunch.target.environmentId).toBeUndefined();
 
   const remoteCross = await x.use("mcp_call", {
     server: "t3-code",
     tool: "delegate_task",
     arguments: {
-      task: "upgrade sure on vps",
+      task: "upgrade the staging server",
       isolation: "worktree",
       target: {
         providerInstanceId: "codex",
         model: "gpt-6.3-astra",
         environmentId: "env-vps-1",
-        projectId: "proj-sure",
+        projectId: "proj-staging",
       },
     },
   });
@@ -508,7 +508,7 @@ test("cross-project and cross-environment delegate_task stays nested and forward
   expect(x.calls.some((c) => c.tool === "orchestrator_capabilities" && c.input?.environmentId === "env-vps-1")).toBe(true);
   const secondLaunch = x.calls.filter((c) => c.tool === "delegate_task")[1].input;
   expect(secondLaunch.target.environmentId).toBe("env-vps-1");
-  expect(secondLaunch.target.projectId).toBe("proj-sure");
+  expect(secondLaunch.target.projectId).toBe("proj-staging");
 
   const workerName = remoteCross.text.split(" ")[0];
   const sent = await x.use("tell", { name: workerName, message: "run final tests" });

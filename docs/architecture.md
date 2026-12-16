@@ -22,6 +22,21 @@ For example, asking about “exports” can surface a UTC decision from another 
 
 Project matches affect ranking. Other projects on the account can still contribute excerpts. Use separate accounts when people or projects need separate access.
 
+## What a mode switch preserves
+
+The account host prepares the history and focused excerpts before the
+[ACP session](../Acp.ts) dispatches a model call. In **MCP only**, Unii
+provides workspace tools. In **Native**, the [Mac runner](../NativeHarness.ts)
+gives the CLI access to Unii tools for the active call. With only the
+Mac attached, [tool selection](../Tools.ts) leaves local file operations
+to the CLI and keeps the Unii shell when tracked jobs are supported.
+
+Switching modes discards the runner’s cached context. The next call
+starts from the same account log, including corrections and pins.
+Provider instructions and tool schemas can differ, so an identical
+memory view can still produce different input counts and answers.
+[Compare the modes in T3](../T3.md#choose-the-execution-mode).
+
 ## Finding and correcting decisions
 
 [Project-aware recall](../MemoryFocus.ts) ranks relevant messages from the history visible to the turn. [Search](../MemoryScan.ts) can scan the original text even when a summary leaves out a detail. Other agents can look up the same message IDs through the [MCP connector](../HOSTING.md#tool-surface).

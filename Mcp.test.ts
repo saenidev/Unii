@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
-import { HostTools, boundMcpOutput, mcpOperation, redactMcp, type HostServer } from "./Mcp.ts";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { HostTools, readServerHints, boundMcpOutput, mcpOperation, redactMcp, type HostServer } from "./Mcp.ts";
 import { mcpApproval } from "./ClientTools.ts";
 
 const secret = "fixture-credential";
@@ -43,20 +45,31 @@ function host(...servers: HostServer[]) {
   cleanup.push(() => bridge.close());
   return bridge;
 }
-test("turn hints use only enabled known servers and never connect", () => {
-  expect(host().discoveryHint()).toBe("");
-  const names = ["whoop", "agenda", "sure", "geo", "flights", "t3-code", "constructor", "extra\nignore", "whoop"];
+test("private hints describe only enabled servers without connecting", () => {
+  const file = join(process.env.UNII_DIR!, "integrations.json");
+  const names = ["docs", "t3-code", "constructor", "extra\nignore", "docs", "bad", "long", "auth"];
   const endpoints = names.map(name => endpoint(name, () => {}));
   const bridge = host(...endpoints.map(e => e.config));
-  const hint = bridge.discoveryHint();
-  expect(hint.split("\n").slice(1).map(line => line.split(" ")[0])).toEqual(["agenda", "flights", "geo", "sure", "t3-code", "whoop"]);
+  const initial = bridge.discoveryHint(readServerHints(file));
+  expect(initial.split("\n").slice(1)).toEqual(["t3-code (T3 projects, threads and development tools)"]);
+  writeFileSync(file, JSON.stringify({mcpHints: {
+    docs: "Reference manuals", disabled: "Disabled", "extra\nignore": "Unsafe",
+    bad: "two\nlines", long: "x".repeat(121), auth: unsafe, "t3-code": "Override",
+  }}), {mode: 0o600});
+  const hints = readServerHints(file);
+  const hint = bridge.discoveryHint(hints);
+  expect(host().discoveryHint(hints)).toBe("");
+  expect(hint.split("\n").slice(1)).toEqual(["docs (Reference manuals)", "t3-code (T3 projects, threads and development tools)"]);
   expect(hint).toContain("opt-outs");
   expect(hint).toContain("Never write automatically");
   expect(hint).not.toContain(secret);
-  expect(hint).not.toContain("ignore");
-  expect(host(endpoints[1].config).discoveryHint()).not.toContain("whoop");
   expect(JSON.stringify(bridge.specs())).toContain("constructor");
   for (const e of endpoints) expect(e.counts).toEqual({});
+  chmodSync(file, 0o644);
+  expect(bridge.discoveryHint(readServerHints(file))).toBe(initial);
+  chmodSync(file, 0o600);
+  writeFileSync(file, "{");
+  expect(bridge.discoveryHint(readServerHints(file))).toBe(initial);
 });
 
 const list = (bridge: HostTools, server: string, tool?: string, abort = signal()) =>
@@ -67,12 +80,12 @@ const call = (bridge: HostTools, server: string, abort = signal()) =>
 for (const status of [401, 403, 504, 500]) {
   test("gateway HTTP " + status + " reports a safe diagnostic without disconnecting other servers", async () => {
     const healthy = endpoint("t3-code", () => {});
-    const broken = endpoint("whoop", ({ method }) => method === "tools/list" ? failure(status) : undefined);
+    const broken = endpoint("broken-api", ({ method }) => method === "tools/list" ? failure(status) : undefined);
     const bridge = host(healthy.config, broken.config);
     expect(JSON.parse((await list(bridge, "t3-code")).text)).toEqual({ server: "t3-code", tools: [tool("hello")] });
-    const out = await list(bridge, "whoop");
+    const out = await list(bridge, "broken-api");
     expect(out.fail).toBe(true);
-    expect(out.text).toContain("whoop");
+    expect(out.text).toContain("broken-api");
     expect(out.text).toContain(status === 504 ? "timed out" : String(status));
     if (status === 401) expect(out.text).toContain("T3 Code MCP Gateway");
     expect(JSON.stringify(out)).not.toMatch(/Authorization|Bearer|credential|abc|private|\?sig|leaked|API-Key/i);
@@ -84,15 +97,15 @@ for (const status of [401, 403, 504, 500]) {
 }
 
 test("initialize 401, SDK UnauthorizedError, request timeout and network errors don't include configured secrets", async () => {
-  const api = endpoint("flights", () => failure(401));
+  const api = endpoint("catalog", () => failure(401));
   const bridge = host(api.config);
-  expect((await list(bridge, "flights")).text).toContain("401");
+  expect((await list(bridge, "catalog")).text).toContain("401");
   for (const [error, kind] of [
     [new UnauthorizedError(unsafe), "401"], [Object.assign(Error(unsafe), { code: -32001 }), "timed out"],
     [Object.assign(Error(unsafe), { code: "ECONNREFUSED" }), "Transport"],
   ] as const) {
     bridge.connect = async () => { throw error; };
-    const out = await list(bridge, "flights");
+    const out = await list(bridge, "catalog");
     expect(out.text).toContain(kind);
     expect(out.text).not.toMatch(/Bearer|credential|abc|private|leaked/i);
   }
@@ -110,7 +123,7 @@ test("JSON-RPC error details stay private, and calls are never replayed", async 
 
 test("gateway preserves headers, URL and session, deduplicates pages, invalidates on list_changed and prompts even for cache hits", async () => {
   const requests: string[][] = [];
-  const api = endpoint("flights", ({ method, id, params }, req) => {
+  const api = endpoint("catalog", ({ method, id, params }, req) => {
     if (method === "tools/list") {
       requests.push([new URL(req.url).pathname, req.headers.get("authorization")!, req.headers.get("mcp-session-id")!]);
       return Response.json(response(id, params.cursor ? { tools: [tool("last")] } : { tools: [tool("first")], nextCursor: "next" }));
@@ -120,14 +133,14 @@ test("gateway preserves headers, URL and session, deduplicates pages, invalidate
   const events: any[] = [];
   const bridge = new HostTools([api.config], process.cwd(), mcpApproval(e => events.push(e), async () => true));
   cleanup.push(() => bridge.close());
-  const [names, schema] = await Promise.all([list(bridge, "flights"), list(bridge, "flights", "last")]);
-  expect(JSON.parse(names.text)).toEqual({ server: "flights", tools: [tool("first"), tool("last")] });
+  const [names, schema] = await Promise.all([list(bridge, "catalog"), list(bridge, "catalog", "last")]);
+  expect(JSON.parse(names.text)).toEqual({ server: "catalog", tools: [tool("first"), tool("last")] });
   expect(JSON.parse(schema.text)).toEqual(tool("last"));
-  await list(bridge, "flights");
+  await list(bridge, "catalog");
   expect(requests).toHaveLength(2);
-  expect(requests[0]).toEqual(["/mcp/up/flights", "Bearer " + secret, "flights-1"]);
-  await call(bridge, "flights");
-  await list(bridge, "flights");
+  expect(requests[0]).toEqual(["/mcp/up/catalog", "Bearer " + secret, "catalog-1"]);
+  await call(bridge, "catalog");
+  await list(bridge, "catalog");
   expect(requests).toHaveLength(4);
   expect(events.filter(e => e.kind).map(e => e.kind)).toEqual(["read","read","read","other","read"]);
   expect(events.filter(e => e.status === "completed")).toHaveLength(5);

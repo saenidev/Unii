@@ -1,11 +1,33 @@
 """Keep Hermes instructions and tool results out of the durable user message."""
 import json
+import os
+from pathlib import Path
+import re
 from types import SimpleNamespace
 
 from agent.acp_client import ACPClient, _effective_timeout, _render_message_content
 from agent.acp_openai_bridge import (completion_to_stream_chunks, extract_tool_calls_from_text,
                                      render_tool_bridge_sections, tool_specs_from_openai_tools)
 from agent.delegation_context import is_delegated_child_process_context
+
+
+def split_context(text, file=None):
+    """Treat a configured hook's trailing line as transient client context."""
+    file = file or Path.home() / ".config/uniichat/integrations.json"
+    try:
+        info = file.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > 16384 or not file.is_file():
+            return text, ""
+        settings = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return text, ""
+    tag = settings.get("hermesContextTag") if isinstance(settings, dict) else None
+    if isinstance(tag, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", tag):
+        prefix = f"[{tag}] "
+        request, marker, value = text.rpartition("\n\n" + prefix)
+        if marker and request and "\n" not in value:
+            return request, prefix + value
+    return text, ""
 
 
 def prompt_parts(messages, tools, choice, native=False):
@@ -16,12 +38,7 @@ def prompt_parts(messages, tools, choice, native=False):
         raise ValueError("Unii requires a user request")
     content = messages[last_user].get("content")
     text = _render_message_content(content)
-    # The VPS Agenda pre_llm_call hook appends one ephemeral orientation line.
-    # Preserve it as context instead of logging it as part of the user's text.
-    request, marker, agenda = text.rpartition("\n\n[agenda] ")
-    orientation = ""
-    if marker and request and "\n" not in agenda:
-        text, orientation = request, "[agenda] " + agenda
+    text, orientation = split_context(text)
     followup = any(m["role"] == "tool" for m in messages[last_user + 1:])
     parts = []
     if not followup and isinstance(content, list):

@@ -9,6 +9,7 @@
   <a href="#what-i-changed">What I changed</a> ·
   <a href="#how-memory-works">Memory</a> ·
   <a href="T3.md">T3 Code</a> ·
+  <a href="T3.md#choose-the-execution-mode">MCP only or Native?</a> ·
   <a href="HOSTING.md">Hosting &amp; MCP</a> ·
   <a href="HARNESS.md">Commands</a> ·
   <a href="#feature-credits">Credits</a>
@@ -51,6 +52,17 @@ Open **[127.0.0.1:8788](http://127.0.0.1:8788)** and enter your email. With no m
 | Codex, Claude Code or another MCP client | [Connect to memory over stdio](HOSTING.md#tool-surface). Omit `--write` for read-only access. |
 | A private server | [Run a single account host](HOSTING.md) and [plan backups](HARNESS.md) |
 | Your past conversations | [Import Claude or ChatGPT history](T3.md#import) |
+
+## Use Unii in T3 Code
+
+[Register the Mac launcher](T3.md#build-and-install-the-mac-client), choose **Unii** in the provider picker, then select a model. Send `/unii harness status` to see which mode each provider uses.
+
+- **MCP only** is the default. Unii provides the tools for reading files, editing and running commands.
+- **Native** runs Codex, Claude Code or Antigravity in the Mac project. The CLI supplies local workspace tools. Unii still supplies shared memory, connected services and [tracked jobs](T3.md#live-work-in-t3-code-unii).
+
+You can use Native for Claude Code and MCP only for Codex in the same conversation. Switching modes leaves the account history intact. For a coding task that should receive only its assignment, use [Pi Builder](T3.md#pi-builder).
+
+[Compare tools and permissions](T3.md#choose-the-execution-mode) · [See the 84-turn benchmark](docs/harness-paired.md) · [Set up the T3 fork](https://github.com/saenidev/t3code/blob/jun/unii-release/docs/user/unii.md)
 
 ## What I changed
 
