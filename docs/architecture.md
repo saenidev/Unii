@@ -1,0 +1,43 @@
+# How Unii shares memory across sessions
+
+I wanted to run two T3 Code threads at once without either one mistaking the other’s unfinished work for a decision. That shaped how I extended UniiChat.
+
+## One shared history, a stable view for each turn
+
+Suppose one thread is testing a switch from UTC to local time while another writes the export guide. The writing thread starts with the last completed discussion and sees its own work as it goes. If the experiment finishes halfway through the draft, its result becomes available on the writer’s next prompt.
+
+[TurnView](../TurnView.ts) makes this work even when a summary mixes completed and unfinished messages. It opens just the affected branches and keeps the original message IDs. Each thread also has its own model, goal, approvals, and stop control.
+
+Only T3 Code supports simultaneous prompts. Threads still share account history and can edit the same files. [How sharing works →](../T3.md#what-is-shared)
+
+## What reaches the model
+
+The [server](../Server.ts) combines a chronological view with selected excerpts. These serve different purposes.
+
+1. **Chronological view.** [UniiChat’s memory tree](../Memory.ts) represents recent messages in detail and older ranges as summaries. The assistant can follow a branch with `zoom` even if the prompt shares no keywords with the original discussion.
+2. **Automatic keyword matching.** [MemoryFocus](../MemoryFocus.ts) takes up to ten distinct terms from the prompt after filtering. [MemoryReader](../MemoryReader.ts) scores matches using words, phrases and signals such as a shared project or thread. This step uses text matching and requires no embeddings.
+3. **Selected excerpts.** Up to five priority entries, such as pinned decisions and corrections, get space first. Keyword matches can fill the remaining slots, up to seven entries in total. Each includes its original ID. If nothing qualifies, the server omits this block.
+
+For example, asking about “exports” can surface a UTC decision from another session. Asking “Why did we do that?” may provide few useful search terms. The chronological view still gives the assistant a way to follow the discussion.
+
+Project matches affect ranking. Other projects on the account can still contribute excerpts. Use separate accounts when people or projects need separate access.
+
+## Finding and correcting decisions
+
+[Project-aware recall](../MemoryFocus.ts) ranks relevant messages from the history visible to the turn. [Search](../MemoryScan.ts) can scan the original text even when a summary leaves out a detail. Other agents can look up the same message IDs through the [MCP connector](../HOSTING.md#tool-surface).
+
+If the team later adopts local time, you can mark the UTC decision as superseded. [Memory rules](../MemoryRules.ts) point readers to the replacement and suppress older summaries that could repeat the stale decision. The original stays on disk, so the change is reversible.
+
+### Try a change of decision
+
+Run `/unii recall exports` to find the old decision and its replacement. If the results show #12 for UTC and #17 for local time, use `/unii memory supersede #12 #17`. For a typo in the original decision, use `/unii memory correct` instead. To undo edits, `/unii memory restore #12` clears **all** edits on that ID. [Memory command reference](../HARNESS.md)
+
+## Tool approvals and recovery
+
+| Situation | How Unii responds |
+| --- | --- |
+| The connection drops after you send a command | [The client](../Continuity.ts) restores session settings without automatically repeating work that may already have run. Use [`/unii recover`](../HARNESS.md#reconnect-and-recover) to inspect it. |
+| A tool needs access to your machine | [The T3 client](../ClientTools.ts) checks approval on the machine that runs the action. An “Allow once” reply applies only to that request in that turn. |
+| A disk flush fails during overlapping writes | [The storage layer](../Disk.ts) reports the failure and keeps the affected files queued for retry. Each caller waits for the batch that covers its writes. |
+
+[Feature credits](credits.md) · [Return to Unii](../README.md)

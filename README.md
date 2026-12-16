@@ -20,11 +20,11 @@
   <a href="HOSTING.md"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-b5b8ff?style=flat-square&amp;labelColor=192338"></a>
 </p>
 
-I built Unii on [Victor Taelin](https://github.com/VictorTaelin)’s [UniiChat](https://github.com/VictorTaelin/uniichat), drawing on his [OptMem](https://github.com/VictorTaelin/OptMem) project. I kept Victor’s memory tree and changed how concurrent sessions read it, how agents find decisions, and how Unii recovers from interruptions. [Feature credits ↓](#feature-credits)
+Unii keeps one conversation going across your browser, terminal, and T3 Code. You host the server and choose the model. When you switch clients, you can pick up where you left off.
 
-Decide how exports should handle time zones in a browser chat. A week later, open a fresh T3 thread and ask, *“Why did we choose UTC?”* Unii can find the discussion, open the original exchange, and use it while you work on the exporter.
+Say you agreed in a browser chat to export timestamps in UTC. A week later, open a T3 thread and ask *“Why did we choose UTC?”* Unii can trace the decision to the original exchange and use it while you work on the exporter.
 
-**I personally use Unii through [my fork of T3 Code](https://github.com/saenidev/t3code).** The desktop branch lets me steer a running task and keep long commands attached to their original turn. My [mobile branch](https://github.com/saenidev/t3code/tree/jun/unii-mobile) adds inline SVG previews. You can also run Unii entirely from a browser or terminal.
+**I personally use Unii through [my fork of T3 Code](https://github.com/saenidev/t3code).** It lets me steer running tasks on desktop and [preview SVGs inline on mobile](https://github.com/saenidev/t3code/tree/jun/unii-mobile).
 
 ## Quickstart
 
@@ -54,37 +54,17 @@ Open **[127.0.0.1:8788](http://127.0.0.1:8788)** and enter your email. With no m
 
 ## What I changed
 
-I wanted to run two T3 Code threads at once without either one mistaking the other’s unfinished work for a decision. That shaped how I extended UniiChat.
+I added concurrent T3 sessions, project-aware recall, and recovery for interrupted work. Each session sees completed history and its own work in progress. Other threads’ results appear on the next prompt.
 
-### One shared history, a stable view for each turn
-
-Suppose one thread is testing a switch from UTC to local time while another writes the export guide. The writing thread starts with the last completed discussion and sees its own work as it goes. If the experiment finishes halfway through the draft, its result becomes available on the writer’s next prompt.
-
-[TurnView](TurnView.ts) makes this work even when a summary mixes completed and unfinished messages. It opens just the affected branches and keeps the original message IDs. Each thread also has its own model, goal, approvals, and stop control.
-
-Only T3 Code supports simultaneous prompts. Threads still share account history and can edit the same files. [How sharing works →](T3.md#what-is-shared)
-
-### Finding and correcting decisions
-
-[Project-aware recall](MemoryFocus.ts) ranks relevant messages from the history visible to the turn. [Search](MemoryScan.ts) can scan the original text even when a summary leaves out a detail. Other agents can look up the same message IDs through the [MCP connector](HOSTING.md#tool-surface).
-
-If the team later adopts local time, you can mark the UTC decision as superseded. [Memory rules](MemoryRules.ts) point readers to the replacement and suppress older summaries that could repeat the stale decision. The original stays on disk, so the change is reversible.
-
-### Tool approvals and recovery
-
-| Situation | How Unii responds |
-| --- | --- |
-| The connection drops after you send a command | [The client](Continuity.ts) restores session settings without automatically repeating work that may already have run. Use [`/unii recover`](HARNESS.md#reconnect-and-recover) to inspect it. |
-| A tool needs access to your machine | [The T3 client](ClientTools.ts) checks approval on the machine that runs the action. An “Allow once” reply applies only to that request in that turn. |
-| A disk flush fails during overlapping writes | [The storage layer](Disk.ts) reports the failure and keeps the affected files queued for retry. Each caller waits for the batch that covers its writes. |
+[How sessions share memory, handle approvals, and recover](docs/architecture.md)
 
 ## How memory works
 
-Unii stores original messages in an account log. A background model summarizes each message, then merges neighboring summaries in pairs. A model call gets a view of up to **128 KB** with more space for recent messages. Older conversations can fit into a few lines.
+Unii stores original messages in an account log. A background model summarizes each message, then merges neighboring summaries in pairs. The chronological view uses up to **128 KB** with more space for recent messages. Older conversations can fit into a few lines.
 
 ![Eight messages form a binary tree. The highlighted path follows messages 0–7, then 4–7, then 4–5 to the original message 5, “Keep exports in UTC.”](docs/zoom.svg)
 
-In this example, the assistant can open the summary for messages 0–7, follow the highlighted branch, and read message 5 verbatim. It can also search the originals directly. Summaries can miss details, so ask for the original wording when a decision matters.
+In this example, the assistant can open the summary for messages 0–7, follow the highlighted branch, and read message 5 verbatim. Unii also [automatically selects excerpts](docs/architecture.md#what-reaches-the-model) using keywords, pins, and corrections. Summaries can miss details, so ask for the original wording when a decision matters.
 
 ### Keep the record useful
 
@@ -120,17 +100,9 @@ For a bug report, include your OS, Bun version, client, and a minimal reproducti
 
 ## Feature credits
 
-[Victor Taelin](https://github.com/VictorTaelin)’s [original UniiChat commit](https://github.com/saenidev/Unii/tree/0500bf6a8ea4bf0ce047488562022b1b6532cc30) is the starting point for this fork. Here’s what I ([saenidev](https://github.com/saenidev)) added to it.
+Unii is based on [Victor Taelin](https://github.com/VictorTaelin)’s [UniiChat](https://github.com/VictorTaelin/uniichat) and draws on his [OptMem](https://github.com/VictorTaelin/OptMem). Victor built the continuous chat and memory tree. I added the T3 Code integration and shared memory over MCP.
 
-| Area | Victor’s work | What I added in Unii |
-| --- | --- | --- |
-| Memory | UniiChat builds a binary tree of summaries in the background. The agent can zoom from a 128 KB view back to any original message. | [Memory controls](HARNESS.md) to pin, correct, supersede, hide, and restore entries, plus project-aware recall. |
-| External agents | [OptMem](https://github.com/VictorTaelin/OptMem) gives agents a standalone memory log with `wake`, `note`, `recall`, and `zoom`. | A [migration tool](MigrateMemory.ts) for existing OptMem notes and an [MCP server](HOSTING.md#tool-surface) so other agents can work with the same Unii account. |
-| Clients | One continuous conversation shared live between the browser and terminal, with Claude and ChatGPT history imports. | A [T3 Code provider](T3.md) that lets multiple threads run concurrently and contribute to the same memory tree. |
-| Models | A self-hosted server with Anthropic and OpenAI API support. | [Subscription access](T3.md#models-and-controls) through Codex, Claude, and Antigravity, with login checks and usage reports. |
-| Tools and delegation | Shell, file editing, Mac screen control, and background subagents. | [Native T3 workers](T3.md#native-t3-workers), local tool approvals, live steering, and [recovery for interrupted work](HARNESS.md#reconnect-and-recover). |
-
-[Watch Victor’s original announcement](https://x.com/VictorTaelin/status/2108200878553588091) · [Explore my T3 Code fork](https://github.com/saenidev/t3code)
+[Compare contributions by feature](docs/credits.md)
 
 ## License
 
