@@ -18,6 +18,8 @@
   <a href="HOSTING.md"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-b5b8ff?style=flat-square&amp;labelColor=192338"></a>
 </p>
 
+Unii is based on [UniiChat](https://github.com/VictorTaelin/uniichat) and [OptMem](https://github.com/VictorTaelin/OptMem), both by [Victor Taelin](https://github.com/VictorTaelin).
+
 Decide how exports should handle time zones in a browser chat. A week later, open a fresh T3 thread and ask, *“Why did we choose UTC?”* Unii can find the discussion, open the original exchange, and use it while you work on the exporter.
 
 **I personally use Unii through [my fork of T3 Code](https://github.com/saenidev/t3code).** The desktop branch lets me steer a running task and keep long commands attached to their original turn. My [mobile branch](https://github.com/saenidev/t3code/tree/jun/unii-mobile) adds inline SVG previews. You can also run Unii entirely from a browser or terminal.
@@ -90,7 +92,7 @@ For a bug report, include your OS, Bun version, client, and a minimal reproducti
 
 ## Origins and license
 
-Unii builds on [Victor Taelin’s UniiChat](https://github.com/VictorTaelin/UniiChat). This fork adds the T3 Code provider, shared memory connector, and controls for parallel sessions and recovery. [Watch the original announcement](https://x.com/VictorTaelin/status/2108200878553588091).
+This fork adds the T3 Code provider, shared memory connector, and controls for parallel sessions and recovery. [Watch the original announcement](https://x.com/VictorTaelin/status/2108200878553588091).
 
 Much of this code was written and reviewed by AI agents. Review device permissions before granting access to your shell, files, or screen.
 
