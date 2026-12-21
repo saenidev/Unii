@@ -101,3 +101,34 @@ test("Go records observed quota errors only for the affected model",()=>{
   observed(p,true,"");
   expect(status(model)).toBe("listed");
 });
+
+test("Go checks the original Bash command and never grants a cancelled request",async()=>{
+  const begin=update({sessionUpdate:"tool_call",status:"pending",toolCallId:"c",title:"bash",kind:"execute"});
+  const input={command:"pwd",cwd:config.cwd};
+  const args=update({sessionUpdate:"tool_call_update",status:"in_progress",toolCallId:"c",kind:"execute",title:"pwd",rawInput:input});
+  const request=(command:string)=>({method:"session/request_permission",id:0,params:{sessionId:"s",
+    toolCall:{toolCallId:"c",kind:"execute",title:command,rawInput:{command}},
+    options:[{optionId:"once",kind:"allow_once"},{optionId:"no",kind:"reject_once"}]}});
+  const f=fixture(...start,begin,args,request("other"),request("pwd"),chunk("ok"),end(4));
+  await nativeOpenCode.run(f.turn);
+  expect(f.sent.slice(4).map(m=>m.result.outcome.optionId)).toEqual(["no","once"]);
+  expect(f.approvals).toEqual([["bash",input,"execute","c"]]);
+  const cancelled=fixture(...start,begin,args,request("pwd"));
+  const stop=new AbortController();
+  cancelled.turn.signal=stop.signal;
+  cancelled.turn.permit=async()=>{stop.abort(Error("cancelled")); return true;};
+  await expect(nativeOpenCode.run(cancelled.turn)).rejects.toThrow("cancelled");
+  expect(cancelled.sent).toHaveLength(4);
+});
+
+test("Go translates scoped MCP calls into Unii tool records without a second approval",async()=>{
+  const f=fixture(...start,
+    update({sessionUpdate:"tool_call",status:"pending",toolCallId:"d",title:"unii_date",rawInput:{}}),
+    update({sessionUpdate:"tool_call_update",status:"in_progress",toolCallId:"d",title:"unii_date",rawInput:{id:0}}),
+    update({sessionUpdate:"tool_call_update",status:"completed",toolCallId:"d",rawOutput:{output:"2026-12-21"}}),
+    chunk("done"),end(4));
+  await nativeOpenCode.run(f.turn);
+  expect(f.events.flatMap(e=>e.$==="Entry" && e.of ? [[e.of,e.kind,e.text]] : []))
+    .toEqual([["d","tool",'date {"id":0}'],["d","echo","2026-12-21"]]);
+  expect(f.approvals).toHaveLength(0);
+});
