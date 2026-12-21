@@ -366,7 +366,7 @@ test("a followed job wakes its own open prompt exactly once and ignores stale co
 });
 
 test("all chat routes fence new side effects while a correction is pending and Stop releases them", async () => {
-  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.5","fable-5.2","gemini-4-neon","gemini-pro-orchestrator-neon","agy-opus-5.5"]) {
+  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.5","fable-5.2","gemini-4-neon","gemini-helium","gemini-pro-orchestrator-neon","agy-opus-5.5"]) {
     const s = await create();
     await api.handle("session/set_model",{sessionId:s.id,modelId});
     let pending = 0;
@@ -396,7 +396,7 @@ test("T3 lists model names without service prefixes and preserves route IDs", as
   for (const [id, name] of Object.entries({
     "gpt-6.3-astra": "GPT-6.3 Astra", "gpt-6.2-sol": "GPT-6.2 Sol",
     "opus-5.5": "Claude Opus 5.5", "fable-5.2": "Claude Fable 5.2",
-    "gemini-4-neon": "Gemini 4 Neon", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)", "agy-opus-5.5": "Opus 5.5",
+    "gemini-4-neon": "Gemini 4 Neon", "gemini-helium": "Gemini Helium", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)", "agy-opus-5.5": "Opus 5.5",
   })) {
     expect(names.get(id)).toBe(name);
     expect(setup.configOptions[0].options).toContainEqual({ value: id, name });

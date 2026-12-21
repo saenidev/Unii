@@ -18,6 +18,7 @@ const routes = {
   "opus-5.5": ["claudeAgent", "claude-opus-5-5", "effort"],
   "fable-5.2": ["claudeAgent", "claude-fable-5-2", "effort"],
   "gemini-4-neon": ["antigravity", "gemini-4-neon", "thought_level"],
+  "gemini-helium": ["antigravity", "gemini-helium", "thought_level"],
   "opencode-go/deepseek-v4.1-flash": ["opencode", "opencode-go/deepseek-v4.1-flash", "effort"],
   "opencode-go/muse-ember-1.1": ["opencode", "opencode-go/muse-ember-1.1", "effort"],
   "agy-opus-5.5": ["antigravity", "claude-opus-5-5", "thought_level"],
