@@ -24,6 +24,7 @@ export type NativeTurn = NativeConfig & {
   permit: (title: string, input: object, kind?: "execute" | "edit" | "read" | "other", itemId?: string) => Promise<boolean>;
 };
 export type NativeDriver = {
+  env?: (config: NativeConfig, dir: string) => Record<string, string>;
   command: (config: NativeConfig) => string[];
   run: (turn: NativeTurn) => Promise<string>;
 };

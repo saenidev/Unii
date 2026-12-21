@@ -24,6 +24,8 @@ const destinations = [
   ["opus-5.5", "claudeAgent", "claude-opus-5-5", "effort"],
   ["fable-5.2", "claudeAgent", "claude-fable-5-2", "effort"],
   ["gemini-4-neon", "antigravity", "gemini-4-neon", "thought_level"],
+  ["opencode-go/deepseek-v4.1-flash", "opencode", "opencode-go/deepseek-v4.1-flash", "effort"],
+  ["opencode-go/muse-ember-1.1", "opencode", "opencode-go/muse-ember-1.1", "effort"],
   ["agy-opus-5.5", "antigravity", "claude-opus-5-5", "thought_level"],
 ];
 
@@ -74,7 +76,7 @@ async function fixture(parentThreadId: string, account = crypto.randomUUID() + "
           parentThreadId,
           runtimeMode: "full-access",
           features: { appOwnedSubagents: true },
-          providers: ["codex", "claudeAgent", "antigravity"].map((providerInstanceId) => ({
+          providers: ["codex", "claudeAgent", "antigravity", "opencode"].map((providerInstanceId) => ({
             providerInstanceId,
             canRunChildTask: true,
             canRunCrossProviderChildTask: true,
@@ -179,7 +181,7 @@ test("one validated native target per model, separate worktrees and no parent hi
   await use("spawn", jobs, "same");
   expect(calls.filter((r) => r.tool === "orchestrator_capabilities")).toHaveLength(1);
   const launches = calls.filter((r) => r.tool === "delegate_task");
-  expect(launches).toHaveLength(6);
+  expect(launches).toHaveLength(destinations.length);
   for (const [, providerInstanceId, model, option] of destinations) {
     const job = launches.find(
       (r) => r.input.target.providerInstanceId === providerInstanceId && r.input.target.model === model,

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { ClientTools } from "./ClientTools.ts";
 import type { Ask } from "./AskAI.ts";
 import type { Provider as ProviderType } from "./Acp.ts";
-process.env.UNII_VENDORS="codex,claude-api,antigravity";
+process.env.UNII_VENDORS="codex,claude-api,antigravity,opencode-go";
 process.env.UNII_PICK="codex:gpt-6.3-astra:medium:slow";
 process.env.UNII_COMPACTOR="claude-api:opus-5.5:low:slow";
 const { Provider } = await import("./Acp.ts");
@@ -146,7 +146,7 @@ test("Antigravity counts input separately from cache reads, unlike Codex", async
 test("provider modes follow the vendor across models, Pi, slash commands and reconnects", async () => {
   const events: any[] = [];
   const api = new Provider(m => events.push(m));
-  const flags = {...meta, uniiPiBuilder:true};
+  const flags = {...meta, uniiNativeV1:[...meta.uniiNativeV1,"opencode-go"], uniiPiBuilder:true};
   const created = await api.handle("session/new", {cwd, _meta:flags}) as any;
   const {sessionId} = created;
   const session = api.sessions.get(sessionId)!;
@@ -155,11 +155,19 @@ test("provider modes follow the vendor across models, Pi, slash commands and rec
   const command = (text:string) => api.handle("session/prompt", {sessionId, prompt:[{type:"text",text}]});
   try {
     const controls = created.configOptions.filter((o:any) => o.id.startsWith("harness_"));
-    expect(controls.map((o:any)=>o.name)).toEqual(["Unii · Codex","Unii · Claude Code","Unii · Antigravity"]);
+    expect(controls.map((o:any)=>o.name)).toEqual(["Unii · Codex","Unii · Claude Code","Unii · Antigravity","Unii · OpenCode Go"]);
     for (const control of controls) {
       expect(control.currentValue).toBe("unii");
       expect(control.options.map((o:any)=>o.name)).toEqual(["MCP only","Native"]);
     }
+    await switchTo("opencode-go/deepseek-v4.1-flash");
+    expect(session.pick.effort).toBe("low");
+    await command("/unii harness opencode native");
+    await switchTo("opencode-go/muse-ember-1.1");
+    expect(session.harness).toBe("native");
+    await expect(switchTo("opencode-go/deepseek-v4.1-flash-fast")).rejects.toThrow("Unsupported");
+    await switchTo("gpt-6.3-astra");
+    events.length = 0;
     await configure("harness_claude", "native");
     expect(session.harness).toBe("unii");
     await switchTo("opus-5.5");
@@ -201,6 +209,7 @@ test("provider modes follow the vendor across models, Pi, slash commands and rec
     await command("/unii harness managed");
     expect(restored.harness).toBe("unii");
     expect(restored.modeFor("codex")).toBe("native");
+    expect(restored.modeFor("opencode-go")).toBe("native");
     const other = await api.handle("session/new",{cwd,_meta:flags}) as any;
     expect(api.sessions.get(other.sessionId)?.modeFor("codex")).toBe("unii");
   } finally { await api.close(); }

@@ -2,10 +2,8 @@
 // unknown result. Never substitute another model or modify a user's effort.
 import * as config from "./Config.ts";
 import { Anthropic } from "./Anthropic.ts";
-import { Pick } from "./Pick.ts";
+import { macModel, Pick } from "./Pick.ts";
 import { probe, unavailable, type Health, type ProbeClient } from "./Health.ts";
-
-const relayModel = (p: Pick) => p.vendor === "antigravity" || p.vendor === "claude-api";
 
 export function configured(current: Pick) {
   return Pick.models(config.OFFER.vendors, config.OFFER.models).map(([vendor,model]) =>
@@ -14,7 +12,7 @@ export function configured(current: Pick) {
 
 export async function health(picks: Pick[], client?: ProbeClient, refresh = false, native = false) {
   const remote = !!client || process.env.UNII_REQUIRE_CLIENT_MODELS === "1";
-  const relayedPick = (p:Pick) => remote && (relayModel(p) || (native && p.vendor === "codex"));
+  const relayedPick = (p:Pick) => remote && (macModel(p.vendor) || (native && p.vendor === "codex"));
   const here = picks.filter(p => !relayedPick(p));
   const there = picks.filter(relayedPick);
   const [local, relayed] = await Promise.all([

@@ -37,7 +37,7 @@ if (fs.lstatSync(current, { throwIfNoEntry: false }) && !fs.lstatSync(current).i
 }
 const launcher = '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\n';
 const wrappers: Record<string, string> = {
-  "uniichat-acp": launcher + 'if [ -s remote ]; then exec ./current/uniichat-t3 --remote "$(cat remote)"; fi\nexec ./current/uniichat-t3 --acp "$@"\n',
+  "uniichat-acp": launcher + 'if [ "${1-}" != --local-relay ] && [ -s remote ]; then exec ./current/uniichat-t3 --remote "$(cat remote)"; fi\nexec ./current/uniichat-t3 --acp "$@"\n',
   "control": launcher + `if [ -s remote ]; then
   host=$(cat remote)
   case "$host" in ""|-*|*[!A-Za-z0-9.-]*) exit 2 ;; esac

@@ -4,7 +4,7 @@ import { antigravityId } from "./Pick.ts";
 import { stream_lines } from "./Clip.ts";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { Pick, type Model } from "./Pick.ts";
 import type { Vendor } from "./AskAI.ts";
 
@@ -121,6 +121,26 @@ async function antigravity(): Promise<Catalog> {
   return agyCatalog(JSON.parse(usage.out), models.out);
 }
 
+async function openCode(): Promise<Catalog> {
+  const { HOME, USER, TMPDIR, PATH } = process.env;
+  const cmd = Bun.which("opencode", {PATH});
+  if (!cmd) return {state:"unavailable", detail:"OpenCode CLI missing"};
+  const { openCodeEnv } = await import("./NativeOpenCode.ts");
+  const cwd = fs.mkdtempSync(join(tmpdir(), "unii-go-probe-"));
+  try {
+    const env = {HOME, USER, TMPDIR, PATH, ...openCodeEnv(cwd)};
+    async function read(...args:string[]) {
+      const p = Bun.spawn([cmd!, ...args, "--pure"], {cwd, env, stdin:"ignore", stdout:"pipe", stderr:"pipe", timeout:7000});
+      const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      return code ? "" : (out + "\n" + err).replace(/\x1b\[[0-9;]*m/g, "");
+    }
+    const [auth, list] = await Promise.all([read("auth","list"), read("models","opencode-go")]);
+    if (auth.trim() && !/\bOpenCode Go\b/i.test(auth)) return {state:"login"};
+    const ids = list.split(/\s+/).filter(id => id.startsWith("opencode-go/"));
+    return {state:auth.trim() && ids.length ? "listed" : "unknown", ids, detail:"OpenCode Go does not report remaining quota."};
+  } finally { fs.rmSync(cwd, {recursive:true,force:true}); }
+}
+
 // A local proxy can continue to offer models with an expired account.
 // Report only aggregate timestamps, never file names, emails or tokens.
 export function claudeProfiles(dir = join(homedir(), ".cli-proxy-api"), now = Date.now()) {
@@ -144,6 +164,7 @@ export function claudeProfiles(dir = join(homedir(), ".cli-proxy-api"), now = Da
 }
 
 async function catalog(vendor: Vendor, local: Local): Promise<Catalog> {
+  if (vendor === "opencode-go") return openCode();
   if (vendor === "codex") return codex();
   if (vendor === "antigravity") return antigravity();
   if (vendor === "openai-api") return { state: local.openai ? "unknown" : "login" };

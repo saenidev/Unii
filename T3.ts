@@ -10,7 +10,7 @@ import { accountSocket } from "./Note.ts";
 
 process.umask(0o077);
 const { values } = parseArgs({ args: process.argv.slice(2), options: {
-  remote: { type: "string" }, bridge: { type: "boolean" }, home: { type: "string" }, port: { type: "string" }, account: { type: "string" },
+  "local-relay": { type: "boolean" }, remote: { type: "string" }, bridge: { type: "boolean" }, home: { type: "string" }, port: { type: "string" }, account: { type: "string" },
   host: { type: "boolean" }, start: { type: "boolean" }, stop: { type: "boolean" },
   login: { type: "boolean" }, acp: { type: "boolean" }, status: { type: "boolean" },
 } });
@@ -48,8 +48,8 @@ async function runHost() {
   Object.assign(process.env, {
     UNII_DIR: home, UNII_SITE: site, UNII_NO_TELEMETRY: "1", UNII_LOCAL_VOICE: process.env.UNII_LOCAL_VOICE ?? (mac ? "1" : "0"), UNII_COMPUTER_HOME: home,
     UNII_PREFLIGHT: process.env.UNII_PREFLIGHT ?? "1",
-    UNII_VENDORS: process.env.UNII_VENDORS ?? "codex,claude-api,antigravity",
-    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,gemini-pro-orchestrator-neon,agy-opus-5.5",
+    UNII_VENDORS: process.env.UNII_VENDORS ?? "codex,claude-api,antigravity,opencode-go",
+    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,gemini-pro-orchestrator-neon,agy-opus-5.5,opencode-go/deepseek-v4.1-flash,opencode-go/muse-ember-1.1",
     UNII_PICK: process.env.UNII_PICK ?? "codex:gpt-6.3-astra:medium:slow",
     UNII_COMPACTOR: process.env.UNII_COMPACTOR ?? "claude-api:opus-5.5:low:slow",
   });
@@ -100,7 +100,14 @@ async function ensure() {
   throw Error("Could not start the Unii account host. Check " + errors);
 }
 
-if (values.remote) {
+if (values["local-relay"]) {
+  // Connect to an explicit, already running account host on the Mac.
+  // Exercise the same relay and approval path without an SSH connection.
+  if (!values.home || !values.account || !mac) throw Error("Local relay requires a Mac, --home and --account.");
+  process.env.PATH = ["/opt/homebrew/bin",path.join(os.homedir(),".local/bin"),process.env.PATH].join(":");
+  const { localRelay } = await import("./Remote.ts");
+  localRelay(home, undefined, account);
+} else if (values.remote) {
   process.env.PATH = ["/opt/homebrew/bin",path.join(os.homedir(),".local/bin"),process.env.PATH].join(":");
   const { remote } = await import("./Remote.ts");
   await remote(values.remote);

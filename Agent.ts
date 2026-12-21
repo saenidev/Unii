@@ -37,6 +37,7 @@ import { subscription } from "./Subscription.ts";
 import { OpenAI } from "./OpenAI.ts";
 import { Price, type Usage } from "./Price.ts";
 import { redact } from "./Privacy.ts";
+import { macModel } from "./Pick.ts";
 import { observed } from "./Health.ts";
 import { emptyTotals, addTokens, apiTokens, type Totals } from "./Usage.ts";
 import { live_push } from "./View.ts";
@@ -160,7 +161,7 @@ export namespace Agent {
       try {
         if (ask.nativeHarness && (!ask.clientModel || !ask.liveSteering || ask.bill))
           throw Error("Native harness needs a primary, self-hosted T3 prompt.");
-        if (ask.clientModel && (ask.nativeHarness || ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
+        if (ask.clientModel && (ask.nativeHarness || macModel(ask.vendor))) {
           const remote = await ask.clientModel(ask, event => {
             if (event.$ === "Entry" && event.kind === "user" && relayAccepted < run.sent.length)
               relayAccepted++;
@@ -176,9 +177,9 @@ export namespace Agent {
           if (typeof remote !== "string") addTokens(run.totals, remote.usage);
           end.text = typeof remote === "string" ? remote : remote.text;
           end.ok = true;
-        } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && (ask.vendor === "antigravity" || ask.vendor === "claude-api")) {
+        } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && macModel(ask.vendor)) {
           throw Error("This model needs the Mac T3 client. Choose GPT-6.3 Astra or GPT-6.2 Sol on the VPS.");
-        } else if (ask.vendor === "codex" || ask.vendor === "antigravity") {
+        } else if (ask.vendor === "codex" || ask.vendor === "opencode-go" || ask.vendor === "antigravity") {
           end.text = await subscription(ask, on, run.abort.signal, usage => addTokens(run.totals, usage), inbox);
           end.ok = true;
         } else if (ask.vendor === "claude-api") {

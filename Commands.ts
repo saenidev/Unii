@@ -14,7 +14,7 @@ import { harness, help as harnessHelp, resumeTurn } from "./Harness.ts";
 
 const help = [
   harnessHelp,
-  "**harness [codex|claude|antigravity] mcp|native** — choose Unii MCP tools only or add native CLI tools. Omit the provider for the current model. Use **harness status** to see all three.",
+  "**harness [codex|claude|antigravity|opencode] mcp|native** — choose Unii MCP tools only or add native CLI tools. Omit the provider for the current model. Use **harness status** to see all providers.",
   "**events on|off|status** — control automatic follow-up for background commands in this session",
   "Use /unii followed by one of these commands.",
   "**status · account · web · devices · mcp** — account, active work, browser, devices or T3 connections",
@@ -28,7 +28,7 @@ const help = [
   "**computer on|off** — allow Mac screen requests in this session. Screen actions still use the T3 permission channel.",
 ].join("\n\n");
 export const commands = [
-  { name: "unii-harness", description: "Choose MCP only or Native per provider", input: { hint: "[codex|claude|antigravity] mcp | native | status" } },
+  { name: "unii-harness", description: "Choose MCP only or Native per provider", input: { hint: "[codex|claude|antigravity|opencode] mcp | native | status" } },
   { name: "unii-events", description: "Follow background completions in this session", input:{hint:"on | off | status"} },
   { name: "unii-recover", description: "Recover assignments or completed worker reports", input:{hint:"[resume|retry <name>]"} },
   { name: "unii-health", description: "Check model availability and subscription limits", input:{hint:"[refresh]"} },
@@ -160,7 +160,7 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
       const target = words.join(" ");
       const route = harnesses.find(h => [h.command, h.vendor, h.name.toLowerCase()].includes(target) ||
         (target === "agy" && h.vendor === "antigravity"));
-      if (target && !route) throw Error("Choose codex, claude or antigravity.");
+      if (target && !route) throw Error("Choose codex, claude, antigravity or opencode.");
       if (mode && mode !== "status") {
         s.setHarness(mode, route?.vendor);
         s.configChanged();

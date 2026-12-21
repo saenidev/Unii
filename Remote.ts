@@ -13,6 +13,7 @@ import { Computer } from "./Computer.ts";
 import { HostTools } from "./Mcp.ts";
 import { availableNative, NativeHarness, nativeRoute } from "./NativeHarness.ts";
 import { nativeCodex } from "./NativeCodex.ts";
+import { nativeOpenCode } from "./NativeOpenCode.ts";
 import { nativeAgy } from "./NativeAgy.ts";
 import { nativeClaude } from "./NativeClaude.ts";
 import { redact } from "./Privacy.ts";
@@ -23,18 +24,18 @@ import { voice } from "./Voice.ts";
 import { remoteSocket, shareStartup, uniiSsh } from "./UniiSsh.ts";
 import { ClientTools } from "./ClientTools.ts";
 import { emptyTotals, addTokens, type RecordUsage } from "./Usage.ts";
-import { probe } from "./Health.ts";
-import { Pick } from "./Pick.ts";
+import { observed, probe } from "./Health.ts";
+import { macModel, Pick } from "./Pick.ts";
 import { serveStdio, type Channel } from "./Continuity.ts";
 
-const drivers = { codex:nativeCodex, antigravity:nativeAgy, "claude-api":nativeClaude };
+const drivers = { codex:nativeCodex, antigravity:nativeAgy, "opencode-go":nativeOpenCode, "claude-api":nativeClaude };
 type View = { native?: NativeHarness; cwd: string; host: HostTools; client?: ClientTools };
 type ClaudeRunner = (ask: import("./AskAI.ts").Ask, signal: AbortSignal) => Promise<{text:string; usage:import("./Usage.ts").Totals}>;
 
 // Hermes can run beside the account owner. The relay still owns model
 // credentials and the permission channel, without an SSH hop to itself.
-export function localRelay(home: string, claude: ClaudeRunner) {
-  const socket = accountSocket(home, "local@unii.invalid");
+export function localRelay(home: string, claude?: ClaudeRunner, account = "local@unii.invalid") {
+  const socket = accountSocket(home, account);
   serveStdio((receive, lost) => channel("", receive, lost, socket, () => {}, claude));
 }
 
@@ -90,7 +91,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
   const writer = pipe ?? ssh!.stdin;
   const reader = pipe ?? ssh!.stdout;
   let backgroundCommands = false;
-  const nativeVendors = !local && process.platform === "darwin" && process.env.UNII_NATIVE !== "0" ? availableNative() : [];
+  const nativeVendors = (!local || !runner) && process.platform === "darwin" && process.env.UNII_NATIVE !== "0" ? availableNative() : [];
   const pending = new Map<string|number,View>();
   const views = new Map<string, View>();
   const jobs = new Map<string,AbortController>();
@@ -150,8 +151,8 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
     if (!view) throw Error("Unknown T3 client.");
     switch(op) {
       case "health": {
-        if (!Array.isArray(input.picks) || input.picks.length > 8 || input.picks.some((p: Pick) =>
-          !(["claude-api","antigravity"].includes(p.vendor) || (input.native === true && p.vendor === "codex" && nativeVendors.includes("codex"))) || !Pick.model(p.vendor, p.model))) throw Error("Invalid health query.");
+        if (!Array.isArray(input.picks) || input.picks.length > 10 || input.picks.some((p: Pick) =>
+          !(macModel(p.vendor) || (input.native === true && p.vendor === "codex" && nativeVendors.includes("codex"))) || !Pick.model(p.vendor, p.model))) throw Error("Invalid health query.");
         if (!input.picks.some((p: Pick) => p.vendor === "claude-api")) return probe(input.picks, {}, input.refresh === true);
         await prepareClaude(input.refresh === true);
         const { Anthropic } = await import("./Anthropic.ts");
@@ -198,7 +199,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
           if (!nativeVendors.includes(route) || !view.client) throw Error("Unavailable native harness on this relay.");
           const {signal:active, permit, display, finish} = view.client.nativeTurn(signal);
           const host = view.native ??= new NativeHarness(view.cwd, (url,body,stop) =>
-            fetch(url,{unix, method:"POST", headers:{"content-type":"application/json"}, body, signal:stop,
+            fetch(url,{unix:local ? undefined : unix, method:"POST", headers:{"content-type":"application/json"}, body, signal:stop,
               timeout:false, redirect:"error"} as RequestInit));
           const inbox: Inbox = {pending:[], notify:()=>{}};
           let forwarded = 0;
@@ -210,12 +211,14 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
                 display(event);
                 if (event.$ !== "Delta") send({local:"modelEvent", id, event});
               });
+            if (route === "opencode-go") observed(input, true, "");
             return {...result, consumed: forwarded - inbox.pending.length};
           } catch (error) {
+            if (route === "opencode-go") observed(input, false, String(error));
             throw Error(redact(String(error)).replace(/http:\/\/127\.0\.0\.1:\d+\/[0-9a-f-]+\/main/g,"[Unii endpoint]").slice(0,1200));
           } finally { finish(); }
         }
-        if (!["antigravity","claude-api"].includes(input.vendor)) throw Error("Invalid model relay");
+        if (!macModel(input.vendor)) throw Error("Invalid model relay");
         // The relay can receive steering while a lazy module is loading.
         const early: Say[] = [];
         if (input.liveSteering) steer.set(id, say => early.push(say));

@@ -35,7 +35,7 @@ export type Offer = { vendors: Vendor[]; models: string[] };
 // Constants
 // =========
 
-export const VENDORS: Vendor[] = ["claude-api", "openai-api", "codex", "antigravity"];
+export const VENDORS: Vendor[] = ["claude-api", "openai-api", "codex", "antigravity", "opencode-go"];
 
 const OPUS  : Model = { label: "opus-5.5",   id: "claude-opus-5-5",   speeds: ["slow", "fast"], title: "Claude Opus 5.5" };
 const FABLE : Model = { label: "fable-5.2",  id: "claude-fable-5-2",  speeds: ["slow"], title: "Claude Fable 5.2" };
@@ -55,12 +55,22 @@ const MODELS: Record<Vendor, Model[]> = {
     { label: "gpt-6.3-astra", id: "gpt-6.3-astra", speeds: ["slow"], title: "ChatGPT · GPT-6.3 Astra" },
     { label: "gpt-6.2-sol", id: "gpt-6.2-sol", speeds: ["slow"], title: "ChatGPT · GPT-6.2 Sol" },
   ],
+  "opencode-go": [
+    { label: "opencode-go/deepseek-v4.1-flash", id: "opencode-go/deepseek-v4.1-flash", speeds: ["slow"], efforts: ["low", "high", "max"], title: "DeepSeek V4.1 Flash" },
+    { label: "opencode-go/muse-ember-1.1", id: "opencode-go/muse-ember-1.1", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Muse Ember 1.1" },
+  ],
   antigravity: [
     { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
     { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" },
     { label: "agy-opus-5.5", id: OPUS.id, speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Opus 5.5" },
   ],
 };
+
+// In the hosted T3 profile these CLIs and credentials live on the Mac,
+// including in MCP-only mode. Codex moves there only in Native mode.
+export function macModel(vendor: Vendor) {
+  return vendor === "opencode-go" || vendor === "antigravity" || vendor === "claude-api";
+}
 
 // Orchestrator is a single ACP model, with no effort suffix.
 export function antigravityId(id: string, effort: string) {
@@ -86,7 +96,7 @@ export namespace Pick {
     const below = SPEEDS.slice(0, SPEEDS.indexOf(pick.speed) + 1);
     const speed = below.filter((s) => model.speeds.includes(s)).pop() ?? "slow";
     const efforts = model.efforts ?? EFFORTS;
-    const effort = efforts.includes(pick.effort) ? pick.effort : efforts.at(-1)!;
+    const effort = efforts.filter(e => EFFORTS.indexOf(e) <= EFFORTS.indexOf(pick.effort)).at(-1) ?? efforts[0];
     return { vendor, model: model.label, speed, effort };
   }
 

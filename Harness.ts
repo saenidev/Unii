@@ -2,7 +2,7 @@
 // here. Commands are control messages, never text appended to the model.
 import { Chat } from "./Server.ts";
 import { Disk } from "./Disk.ts";
-import { snapshot } from "./MemoryFocus.ts";
+import { recallText, snapshot } from "./MemoryFocus.ts";
 import { parseEdit } from "./MemoryRules.ts";
 import { configured, health, preflight } from "./Providers.ts";
 import { formatHealth } from "./Health.ts";
@@ -107,10 +107,7 @@ export async function harness(chat: LiveChat, name: string, arg: string, session
     case "recall": {
       if (!arg || arg.length > 200) return "Use /unii recall followed by up to 200 characters.";
       const turn = chat.tools.turn;
-      const hits = snapshot(mem).find(arg, 8, false,
-        { project: chat.project, thread: turn?.session, visible: turn?.visible }).hits;
-      return hits.map(hit => "#" + hit.id + " · " + hit.kind + " · " + hit.date.slice(0,10) +
-        "\n" + hit.excerpt.replace(/\s+/g, " ")).join("\n\n") || "No matching memories.";
+      return recallText(mem, arg, { project: chat.project, thread: turn?.session, visible: turn?.visible });
     }
     default: throw Error("Unknown Unii command. Use /unii help.");
   }

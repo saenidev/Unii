@@ -14,6 +14,12 @@ export function snapshot(mem: Memory) {
   return new Snapshot(mem, cache, mem.rules, mem.count);
 }
 
+export function recallText(mem: Memory, query: string, scope: Focus) {
+  const hits = snapshot(mem).find(query, 8, false, scope).hits;
+  return hits.map(hit => "#" + hit.id + " · " + hit.kind + " · " + hit.date.slice(0,10) +
+    "\n" + hit.excerpt.replace(/\s+/g, " ")).join("\n\n") || "No matching memories.";
+}
+
 export function focusBlock(mem: Memory, text: string, scope: Focus) {
   const reader = snapshot(mem);
   const lines = new Map<number, string>();

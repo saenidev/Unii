@@ -55,6 +55,21 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
       const proc = Bun.spawn([...args, "-"], { ...options, stdin: new Blob([fullText()]) });
       return await runSubscription(proc, stop, on, (emit, signal) => codex(AskAI.lines(proc.stdout, signal), emit, usage));
     }
+    if (ask.vendor === "opencode-go") {
+      const { nativeOpenCode, openCodeEnv } = await import("./NativeOpenCode.ts");
+      const config = {cwd, model:ask.model, effort:ask.effort, speed:ask.speed, server:ask.server};
+      const env = {...options.env, ...openCodeEnv(cwd, config)};
+      stop.throwIfAborted();
+      const proc = Bun.spawn(nativeOpenCode.command(config), {...options, env, stdin:"pipe"});
+      return await runSubscription(proc, stop, on, (emit, signal) => nativeOpenCode.run({
+        ...config, signal, ask, text:fullText(), state:{}, on:emit, lines:AskAI.lines(proc.stdout,signal),
+        inbox:ask.liveSteering && inbox || {pending:[], notify() {}}, permit:async () => false,
+        usage:sample => usage?.(sample), send:async msg => {
+          proc.stdin.write(JSON.stringify(msg) + "\n");
+          await proc.stdin.flush();
+        },
+      }));
+    }
     const proc = Bun.spawn(["agy", "acp", "--sandbox", "--disable-telemetry", "--include-default-customizations=false"],
       { ...options, stdin: "pipe" });
     const send = async (msg: object) => {

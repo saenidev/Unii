@@ -87,6 +87,12 @@ test("web, terminal and ACP control requests share one account without logging c
   s.detach();
   await s.prompt([{type:"text",text:"<t3_code_instructions>fixture rules</t3_code_instructions>\n<user_request>/unii recall Flight</user_request>"}]);
   expect(sent.some(m=>m.params?.update?.content?.text?.includes("7733"))).toBe(true);
+  const { Tools } = await import("./Tools.ts");
+  const { tools } = s.open();
+  expect(Tools.list(tools,"main").some(t=>t.name==="recall")).toBe(true);
+  const recall = () => Tools.call(tools,"main","recall",{query:"Flight"},s.abort.signal,crypto.randomUUID());
+  expect((await recall()).text).toContain("7733");
+  expect((await recall()).text).not.toContain("7711");
   await s.prompt([{type:"text",text:"/unii recover"}]);
   expect(sent.some(m=>m.params?.update?.content?.text?.includes("interrupted"))).toBe(true);
   expect(s.open().mem.count).toBe(1);

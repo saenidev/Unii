@@ -191,7 +191,7 @@ export class ClientTools {
       const input = rawInput as any;
       const command = input.command ?? input.CommandLine;
       const paths = kind === "edit" && Array.isArray(input.changes)
-        ? input.changes.map((c:any)=>c.path) : [input.file_path ?? input.path];
+        ? input.changes.map((c:any)=>c.path) : [input.file_path ?? input.filePath ?? input.path];
       const locations = paths.filter((p:unknown)=>typeof p==="string").map((path:string)=>({path}));
       const label = typeof command === "string" ? redact(command).slice(0,200) : title;
       const tool = { toolCallId, title:label, rawInput, kind, locations };
@@ -228,7 +228,7 @@ export class ClientTools {
       } else if (event.$ === "Entry" && event.of) {
         if (event.kind === "tool" && !tools.has(event.of)) {
           // Unii handles its own tool rows, including long-running jobs.
-          if (/^(zoom|date|spawn|tell|list_agents|stop_agent|mcp_list|mcp_call|pi_builder|computer|shell|read|write|edit) /.test(event.text)) return;
+          if (/^(zoom|date|recall|spawn|tell|list_agents|stop_agent|mcp_list|mcp_call|pi_builder|computer|shell|read|write|edit) /.test(event.text)) return;
           const toolCallId = crypto.randomUUID();
           tools.set(event.of,toolCallId);
           const kind = /^(Edit|Write|apply_patch) /.test(event.text) ? "edit" :

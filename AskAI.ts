@@ -39,7 +39,7 @@ import type { RecordUsage, Totals } from "./Usage.ts";
 // result, a note from before the chat (imported)
 export type Kind = "user" | "work" | "mind" | "unii" | "tool" | "echo" | "note";
 
-export type Vendor = "claude-api" | "openai-api" | "codex" | "antigravity";
+export type Vendor = "claude-api" | "openai-api" | "codex" | "antigravity" | "opencode-go";
 
 // an image: its mime type, its bytes in base64
 export type Img = { type: string; data: string };
@@ -159,6 +159,7 @@ export const TTL: Record<Vendor, number> = {
   "openai-api" : 1800e3,
   codex        : 0,
   antigravity  : 0,
+  "opencode-go": 0,
 };
 
 // the prefixes cached, by key (AskAI.keys)

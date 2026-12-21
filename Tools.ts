@@ -29,6 +29,7 @@ import { report_text } from "./Call.ts";
 import { clip_page } from "./Clip.ts";
 import * as config from "./Config.ts";
 import { COMPUTER, INT, STR, TOOLS, spec, type Job, type Spec } from "./Machine.ts";
+import { recallText } from "./MemoryFocus.ts";
 import { Memory } from "./Memory.ts";
 import { redact } from "./Privacy.ts";
 import { recordUsage } from "./Usage.ts";
@@ -103,6 +104,7 @@ export type Tools = {
   piBuilder?: boolean;
   steeringPending?: () => boolean;
   turn?: TurnView;
+  project?: string;
   host?: HostTools;
   native?: T3Workers;
   clientModel?: Ask["clientModel"];
@@ -366,6 +368,7 @@ export namespace Tools {
     return null;
   }
 
+  const recall = spec("recall", "Find visible Unii memories by topic. Use zoom for a full original.", {query:STR}, ["query"]);
   const builder = spec("pi_builder", "Delegate a self-contained implementation to Pi Builder · Opus 5.5 Medium when requested. Fresh in this project, no history, MCP or other workers. Include tests and constraints. No secrets. Completion is automatic.",
     { task: STR }, ["task"]);
 
@@ -386,7 +389,7 @@ export namespace Tools {
       const workspace = kit(who, tools.workspace, tools.backgroundCommands, tools.jobEvents);
       const local = tools.nativeHarness && Tools.opened(tools).every(([name]) => name === "t3");
       const actions = local ? workspace.filter(t => t.name === "shell" && tools.backgroundCommands) : workspace;
-      return [...OWN, ...(tools.piBuilder ? [builder] : []), ...(tools.native ? nativeSpecs : BOSS), ...actions, ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
+      return [...OWN, ...(tools.turn ? [recall] : []), ...(tools.piBuilder ? [builder] : []), ...(tools.native ? nativeSpecs : BOSS), ...actions, ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
     }
     return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who, tools.workspace)];
   }
@@ -396,7 +399,7 @@ export namespace Tools {
     const mem = tools.mem;
     const worker = who === "main" ? undefined : tools.agents.get(who);
     const pending = worker ? worker.stop || worker.call?.pendingInput?.() : tools.steeringPending?.();
-    const steeringOk = ["zoom", "date", "read", "list_agents"].includes(name)
+    const steeringOk = ["zoom", "date", "recall", "read", "list_agents"].includes(name)
       || (name === "mcp_list" && mcpOperation(name, args).steeringAllowed);
     if (pending && !steeringOk)
       return { fail:true, text:"A correction is queued. This action did not run. End this step to read the correction before taking further action." };
@@ -417,6 +420,12 @@ export namespace Tools {
         return who === "main" && tools.host
           ? boundMcpOutput(await tools.host.call(name, args, signal))
           : { text: "No T3 client connected.", fail: true };
+      case "recall": {
+        const turn = tools.turn;
+        if (!turn || who !== "main" || typeof args.query !== "string" || !args.query.trim() || args.query.length > 200)
+          return {text:"Use a topic of up to 200 characters.", fail:true};
+        return {text:recallText(mem, args.query, {project:tools.project, thread:turn.session, visible:turn.visible}), fail:false};
+      }
       case "zoom": {
         const id = String(args.id);
         const n = Number(args.n ?? 1);

@@ -1,12 +1,13 @@
 // Explicit opt-in. Exercises real, signed-in CLIs with synthetic data only.
 // This never opens an account, sends a prompt to T3, or reads a user workspace.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeHarness } from "../NativeHarness.ts";
 import { nativeCodex } from "../NativeCodex.ts";
 import { nativeClaude } from "../NativeClaude.ts";
 import { nativeAgy } from "../NativeAgy.ts";
+import { nativeOpenCode } from "../NativeOpenCode.ts";
 import { configureClaude } from "../LocalClaude.ts";
 import { LABELS, Pick } from "../Pick.ts";
 import { Agent } from "../Agent.ts";
@@ -20,12 +21,12 @@ const compare = process.argv.includes("--compare");
 if (compare) process.env.UNII_MANAGED_HOST = "1";
 const labels = process.argv.slice(2).filter(s=>!s.startsWith("--"));
 if (!labels.length || !labels.every(s=>LABELS.includes(s))) throw Error("Specify a catalog label.");
-const models = Pick.models(["codex","claude-api","antigravity"],labels);
-const driver = {"claude-api":nativeClaude,codex:nativeCodex,antigravity:nativeAgy};
+const models = Pick.models(["codex","claude-api","antigravity","opencode-go"],labels);
+const driver = {"claude-api":nativeClaude,codex:nativeCodex,antigravity:nativeAgy,"opencode-go":nativeOpenCode};
 const word = () => crypto.randomUUID().slice(0,8);
 await Promise.all(models.map(async ([vendor,m]) => {
   if (vendor === "openai-api") return;
-  const cwd = mkdtempSync(join(tmpdir(),"unii-native-fixture-"));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(),"unii-native-fixture-")));
   const file=word(), memory=word();
   let recall=word();
   writeFileSync(join(cwd,"nonce.txt"),file);
@@ -58,7 +59,7 @@ await Promise.all(models.map(async ([vendor,m]) => {
         "Devices open now: t3\n", "Only use the synthetic fixture in this directory. Do not edit or delegate.\n",
         !compare && i===0 ? "Read nonce.txt using only a native read or cat nonce.txt. Reply exactly with the eight characters in the file."
               : "Call unii zoom with id 3 and n 1 once. Reply exactly with the fixture word from message 1 followed by a space and the eight characters returned by zoom. No other tools."];
-      const ask:Ask = {vendor,model:m.id,speed:"slow",effort:"medium",searches:0,liveSteering:true,
+      const ask:Ask = {vendor,model:m.id,speed:"slow",effort:m.efforts && !m.efforts.includes("medium") ? m.efforts[0] : "medium",searches:0,liveSteering:true,
         server:"http://127.0.0.1:18792/"+crypto.randomUUID()+"/main",system:"You are Unii. Follow this synthetic test exactly.",
         blocks:blocks.map(text=>({text,mark:false})),nativeHarness:{view:1,context:2,scope:"0".repeat(64)}};
       let first=0,tool=0,echo=0, denied=0;
@@ -85,7 +86,7 @@ await Promise.all(models.map(async ([vendor,m]) => {
           if (title.startsWith("Run native ") && (input as any).cwd===cwd) return true;
           const detail = input as any;
           if (detail.ServerName==="unii" && detail.ToolName==="zoom" && detail.Arguments?.id===3 && detail.Arguments?.n===1) return true;
-          if (detail.command==="/bin/zsh -lc 'cat nonce.txt'" || detail.command==="cat nonce.txt" || [cwd+"/nonce.txt","nonce.txt"].includes(detail.file_path) && title==="Read" ||
+          if (title==="read" && [join(cwd,"nonce.txt"),"nonce.txt"].includes(detail.filePath) || detail.command==="/bin/zsh -lc 'cat nonce.txt'" || detail.command==="cat nonce.txt" || [cwd+"/nonce.txt","nonce.txt"].includes(detail.file_path) && title==="Read" ||
               /zoom/i.test(title) && detail.id===3 && detail.n===1) return true;
           console.log(JSON.stringify({model:m.label,request:redact(title).slice(0,100),keys:Object.keys(input),command:redact(String(detail.command)).slice(0,90)}));
           denied++;

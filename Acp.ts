@@ -65,7 +65,7 @@ function setup(session: Session) {
       currentModelId: session.builderSelected ? builder.label : session.pick.model,
       availableModels: menu(session.piBuilder).map(m => ({
         modelId: m.label, name: modelName(m),
-        _meta: { reasoningEfforts: choices(m.efforts ?? EFFORTS), reasoningEffort: "medium" },
+        _meta: { reasoningEfforts: choices(m.efforts ?? EFFORTS), reasoningEffort: m.efforts && !m.efforts.includes("medium") ? m.efforts[0] : "medium" },
       })),
     },
   };
@@ -107,7 +107,7 @@ export class Session {
     if (!vendor && this.builderSelected) throw Error("Pi Builder runs separately. Name a provider to change its mode.");
     const target = vendor ?? this.pick.vendor;
     if (value === "mcp" || value === "managed") value = "unii";
-    if (value !== "native" && value !== "unii") throw Error("Use /unii harness [codex|claude|antigravity] mcp|native.");
+    if (value !== "native" && value !== "unii") throw Error("Use /unii harness [codex|claude|antigravity|opencode] mcp|native.");
     if (!harnesses.some(h => h.vendor === target)) throw Error("This provider has no native mode.");
     if (value === "native" && !this.nativeVendors.includes(target))
       throw Error("Native mode requires this provider’s CLI on the Mac relay.");
@@ -193,7 +193,7 @@ export class Session {
     const now = performance.now();
     const since = (time: number) => Math.floor((now - time) / 1000) + "s";
     const pending = (this.chat?.call?.pendingInput?.() ?? 0) + (this.chat?.wait.length ?? 0);
-    const route = this.pick.vendor === "antigravity" ? "next ACP prompt" :
+    const route = ["antigravity", "opencode-go"].includes(this.pick.vendor) ? "next ACP prompt" :
       this.pick.vendor === "claude-api" ? "next model step" : "live or next call";
     return "\n\nTurn open " + since(this.started) + " · last event " + since(this.last) +
       " ago (" + this.activity + ") · workspace requests " + this.jobs.size +
@@ -277,7 +277,7 @@ export class Session {
     }
     if (msg.$ === "entry" && msg.kind === "note" && !msg.text.startsWith("No reply:")) this.text(msg.text);
     if (msg.kind === "note" && msg.text.startsWith("No reply:")) this.failure = msg.text;
-    if (msg.$ === "entry" && msg.kind === "tool" && /^(zoom|date) /.test(msg.text)) {
+    if (msg.$ === "entry" && msg.kind === "tool" && /^(zoom|date|recall) /.test(msg.text)) {
       this.memoryTool = crypto.randomUUID();
       this.update({ sessionUpdate: "tool_call", toolCallId: this.memoryTool, kind: "read",
         title: "Unii · " + msg.text, status: "in_progress" });
@@ -310,7 +310,7 @@ export class Session {
       previousSize = size;
       this.update({ sessionUpdate: "usage_update", used, size });
     };
-    chat.project = projectKey(this.cwd);
+    chat.tools.project = chat.project = projectKey(this.cwd);
     chat.tools.host = this.host;
     chat.tools.backgroundCommands = this.backgroundCommands;
     chat.tools.jobEvents = this.jobEvents;

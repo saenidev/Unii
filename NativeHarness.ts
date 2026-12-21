@@ -1,5 +1,8 @@
 // The Mac owns one CLI and one unguessable loopback URL per ACP session.
 // The server alone owns account history. Cold starts rebuild from its view.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AskAI, type Ask, type Event, type Inbox } from "./AskAI.ts";
 import { updateHistory } from "./WarmCodex.ts";
 import { EFFORTS, LABELS, Pick } from "./Pick.ts";
@@ -8,7 +11,7 @@ import { redact } from "./Privacy.ts";
 import { addTokens, emptyTotals } from "./Usage.ts";
 import type { NativeDriver, NativeTurn } from "./NativeProtocol.ts";
 
-export const binaries = { codex: "codex", "claude-api": "claude", antigravity: "agy" };
+export const binaries = { codex: "codex", "claude-api": "claude", antigravity: "agy", "opencode-go": "opencode" };
 type Route = keyof typeof binaries;
 export const availableNative = () => Object.entries(binaries).filter(([,name]) => Bun.which(name,{PATH:process.env.PATH})).map(([v]) => v);
 
@@ -44,6 +47,10 @@ function open(cwd: string, scope: string, ask: Ask, driver: NativeDriver, forwar
   const server = "http://127.0.0.1:" + proxy.port + path;
   const { HOME, USER, TMPDIR, PATH } = process.env;
   const config = {cwd, server, computer:ask.nativeHarness?.computer === true, model:ask.model, effort:ask.effort, speed:ask.speed};
+  let dir: string | undefined;
+  function cleanup() {
+    if (dir) rmSync(dir, {recursive:true, force:true});
+  }
   try {
     const env: Record<string,string|undefined> = { HOME, USER, TMPDIR, PATH };
     if (ask.vendor === "claude-api") {
@@ -51,15 +58,21 @@ function open(cwd: string, scope: string, ask: Ask, driver: NativeDriver, forwar
       Object.assign(env, { ANTHROPIC_BASE_URL:"http://127.0.0.1:8317", ANTHROPIC_API_KEY:KEYS.anthropic,
         CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:"1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1" });
     }
+    if (driver.env) {
+      dir = mkdtempSync(join(tmpdir(), "unii-native-"));
+      Object.assign(env, driver.env(config, dir));
+    }
     const command = driver.command(config);
     const executable = Bun.which(command[0],{PATH});
     if (!executable) throw Error("Native CLI unavailable.");
     const proc = Bun.spawn([executable,...command.slice(1)], { cwd, env, detached:true, stdin:"pipe", stdout:"pipe", stderr:"ignore" });
+    if (dir) void proc.exited.then(cleanup, cleanup);
     const stream = AskAI.lines(proc.stdout);
     const lines = { [Symbol.asyncIterator]: () => ({ next: () => stream.next() }) };
     const state: NativeTurn["state"] = {};
     return {scope, proc, proxy, active, config, lines, state, turns:0, history:""};
   } catch (error) {
+    cleanup();
     proxy.stop(true);
     throw error;
   }
