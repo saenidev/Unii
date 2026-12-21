@@ -132,3 +132,14 @@ test("Go translates scoped MCP calls into Unii tool records without a second app
     .toEqual([["d","tool",'date {"id":0}'],["d","echo","2026-12-21"]]);
   expect(f.approvals).toHaveLength(0);
 });
+
+test("Go 2.x approvals use the tool name and path, and reject a different path",async()=>{
+  const options = ["allow_once","reject_once"].map(kind=>({kind,optionId:kind}));
+  const ask=(id:number,path:string)=>({method:"session/request_permission",id,
+    params:{sessionId:"s",toolCall:{toolCallId:"a",name:"read",title:path,kind:"read",rawInput:{path}},options}});
+  const read = update({sessionUpdate:"tool_call_update",status:"in_progress",name:"read",title:"read",kind:"read",toolCallId:"a",rawInput:{path:"/fixture/x"}});
+  const f=fixture(...start,read,ask(0,"/fixture/x"),ask(1,"/fixture/other"),chunk("ok"),end(4));
+  await nativeOpenCode.run(f.turn);
+  expect(f.approvals).toEqual([["read",{path:"/fixture/x",filePath:"/fixture/x"},"read","a"]]);
+  expect(f.sent.slice(4).map(m=>m.result.outcome.optionId)).toEqual(["allow_once","reject_once"]);
+});

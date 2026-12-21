@@ -6,6 +6,17 @@ Low effort. The client selected the two Go models by their full IDs in
 account, a temporary project and a new ACP connection. Only the CLI on
 the Mac handled authentication.
 
+## OpenCode 2.6.6
+
+Later on 21 December 2026, Unii moved to OpenCode 2.6.6. Its `acp`
+command takes no `--pure` or `--standalone` flag. Permission requests
+name the tool in `name`, put the path in `title` and pass `rawInput.path`.
+A declined permission cancels the prompt. The live comparison
+(`scripts/native-smoke.ts --live --compare`) passed 16 of 16 turns across
+both models in MCP and Native modes, at 1.6 to 4.4 s per turn, with one
+11 s DeepSeek MCP outlier. T3 Code's OpenCode provider points at the
+same binary.
+
 ## Installed launcher results
 
 Each cell shows seconds from the ACP prompt to the stop reason. One

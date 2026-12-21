@@ -7,14 +7,24 @@ import { antigravityTokens } from "./Usage.ts";
 
 const workspace = ["read", "glob", "grep", "edit", "bash"];
 
-// Keep auth in the CLI's normal data directory. Use an empty config tree,
-// an in-memory session DB and no project plugins, snapshots or auto-sharing.
+// OpenCode 2 installs to ~/.opencode/bin. Its `acp` takes no extra flags;
+// other commands take --standalone for a private server instead of 1.x's --pure.
+export function openCodeCli(): {bin: string; acp: string[]; flag: string} {
+  const v2 = `${process.env.HOME}/.opencode/bin/opencode`;
+  if (process.env.HOME && Bun.which(v2)) return {bin: v2, acp: ["acp"], flag: "--standalone"};
+  return {bin: "opencode", acp: ["acp", "--pure"], flag: "--pure"};
+}
+
+// Keep auth in the CLI's normal data directory. Use an empty config tree and
+// no project plugins, snapshots or auto-sharing. OpenCode 1.x gets an
+// in-memory session DB; 2.x keeps credentials in its DB, so it keeps the default.
 export function openCodeEnv(dir: string, config?: NativeConfig, native = false) {
   if (config && (config.speed !== "slow" || !Pick.model("opencode-go", config.model)?.efforts?.includes(config.effort)))
     throw Error("Unsupported OpenCode Go model or effort.");
   const model = config?.model;
   return {
-    XDG_CONFIG_HOME: dir, XDG_STATE_HOME: dir, OPENCODE_DB: ":memory:",
+    XDG_CONFIG_HOME: dir, XDG_STATE_HOME: dir,
+    ...(openCodeCli().flag === "--pure" ? {OPENCODE_DB: ":memory:"} : {}),
     OPENCODE_SERVER_PASSWORD: crypto.randomUUID(),
     OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
@@ -80,7 +90,7 @@ async function run(turn: NativeTurn) {
     const of = u.toolCallId;
     if (!of || !["tool_call", "tool_call_update"].includes(u.sessionUpdate)) return;
     // OpenCode announces a pending call before it has parsed the input.
-    if (u.sessionUpdate === "tool_call" && typeof u.title === "string") names.set(of, u.title);
+    if (u.sessionUpdate === "tool_call" && typeof (u.name ?? u.title) === "string") names.set(of, u.name ?? u.title);
     if (u.status === "in_progress" && !calls.has(of) && typeof u.title === "string" &&
         u.rawInput && typeof u.rawInput === "object" && !Array.isArray(u.rawInput)) {
       accepted();
@@ -96,6 +106,8 @@ async function run(turn: NativeTurn) {
       on({$:"Entry", kind:"echo", of, text:redact(formatRawOutput(output, u.status)) + (u.status === "completed" ? "" : "\nfailed")});
     }
   }
+  // OpenCode 1.x sends filePath/filepath; 2.x sends path and names the tool in `name`.
+  const path = (i: any) => i?.filePath ?? i?.filepath ?? i?.path;
   async function permission({toolCall, options}: any) {
     const once = (kind:string) => Array.isArray(options) && options.find(o => o?.kind === kind && typeof o.optionId === "string");
     const allow = once("allow_once");
@@ -110,11 +122,11 @@ async function run(turn: NativeTurn) {
       if (name === "bash" && typeof input.command === "string" && input.command === toolCall.rawInput?.command)
         ok = await turn.permit(name, input, "execute", id);
       else if (["edit","write","apply_patch"].includes(name) && call.kind === "edit" &&
-          (name === "apply_patch" ? typeof input.patchText === "string" : typeof input.filePath === "string" && input.filePath === toolCall.rawInput?.filepath))
-        ok = await turn.permit(name, {...input, diff:toolCall.rawInput?.diff}, "edit", id);
-      else if (["read","glob","grep"].includes(name) && name === toolCall.title &&
-          (name !== "read" || typeof input.filePath === "string"))
-        ok = await turn.permit(name, input, "read", id);
+          (name === "apply_patch" ? typeof input.patchText === "string" : typeof path(input) === "string" && path(input) === path(toolCall.rawInput)))
+        ok = await turn.permit(name, {...input, filePath:path(input), diff:toolCall.rawInput?.diff}, "edit", id);
+      else if (["read","glob","grep"].includes(name) && name === (toolCall.name ?? toolCall.title) &&
+          (name !== "read" || typeof path(input) === "string" && (toolCall.name === undefined || path(input) === path(toolCall.rawInput))))
+        ok = await turn.permit(name, name === "read" ? {...input, filePath:path(input)} : input, "read", id);
     }
     const choice = ok ? allow : once("reject_once");
     return choice ? {outcome:"selected", optionId:choice.optionId} : {outcome:"cancelled"};
@@ -171,7 +183,7 @@ async function run(turn: NativeTurn) {
 }
 
 export const nativeOpenCode: NativeDriver = {
-  command: () => ["opencode", "acp", "--pure"],
+  command: () => { const {bin, acp} = openCodeCli(); return [bin, ...acp]; },
   env: (config, dir) => openCodeEnv(dir, config, true),
   run,
 };

@@ -123,14 +123,15 @@ async function antigravity(): Promise<Catalog> {
 
 async function openCode(): Promise<Catalog> {
   const { HOME, USER, TMPDIR, PATH } = process.env;
-  const cmd = Bun.which("opencode", {PATH});
+  const { openCodeEnv, openCodeCli } = await import("./NativeOpenCode.ts");
+  const { bin, flag } = openCodeCli();
+  const cmd = Bun.which(bin, {PATH});
   if (!cmd) return {state:"unavailable", detail:"OpenCode CLI missing"};
-  const { openCodeEnv } = await import("./NativeOpenCode.ts");
   const cwd = fs.mkdtempSync(join(tmpdir(), "unii-go-probe-"));
   try {
     const env = {HOME, USER, TMPDIR, PATH, ...openCodeEnv(cwd)};
     async function read(...args:string[]) {
-      const p = Bun.spawn([cmd!, ...args, "--pure"], {cwd, env, stdin:"ignore", stdout:"pipe", stderr:"pipe", timeout:7000});
+      const p = Bun.spawn([cmd!, ...args, flag], {cwd, env, stdin:"ignore", stdout:"pipe", stderr:"pipe", timeout:7000});
       const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
       return code ? "" : (out + "\n" + err).replace(/\x1b\[[0-9;]*m/g, "");
     }
