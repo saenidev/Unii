@@ -11,8 +11,11 @@ modes, [Mac control](T3.md#device-access) and [Pi Builder](T3.md#pi-builder).
 
 ## Find and edit a memory
 
-Use `/unii recall <topic>` to find an entry and its ID. A single account
-still has one timeline. New T3 entries carry a hash of their workspace
+Use `/unii recall <topic>` to find an entry and its ID. T3 models can
+also use the Unii MCP tool `recall` with a `query`, then `zoom` or `date`
+with a visible message ID.
+
+A single account still has one timeline. New T3 entries carry a hash of their workspace
 root. T3 uses that root automatically. Other clients can supply the
 `project` argument when saving or finding a note. A different path can
 have a different project hash. Historical entries without one remain
@@ -52,11 +55,17 @@ for a correction or `replacement` for supersession. On the host, use
   up to one minute. A confirmed login, quota or model error stops new work
   on the selected route. Uncertain status still permits an attempt. Model
   and effort choices never change automatically.
-- ChatGPT uses the host's signed-in Codex CLI. Antigravity and Claude use the
+- ChatGPT uses the host's signed-in Codex CLI. OpenCode Go, Antigravity and Claude use the
   Mac client in the hosted T3 profile. In the standalone hosted browser or terminal
   those routes say **needs Mac**. Claude's proxy reports its catalog and
   aggregate profile expiry. It can refresh expired profiles, and doesn't
   expose an authoritative subscription balance through that catalog.
+- OpenCode Go lists only **DeepSeek V4.1 Flash** and **Muse Ember 1.1**.
+  Use `/unii harness opencode mcp` or `/unii harness opencode native`.
+  The CLI reports configured credentials and available models. **Listed**
+  does not guarantee a successful request. The CLI reports no remaining
+  quota window. A quota error on a turn blocks that model until the
+  one-minute cache expires or you refresh.
 - `/unii usage 1d`, `7d` or `30d` show rolling account totals from installation
   onward. Compression and import summaries appear in the totals and also
   have a breakdown. A call is one model attempt, which can include multiple

@@ -2,6 +2,8 @@
 
 Measured on 16 December 2026. Each comparison uses the same model at Medium effort through the Unii provider. These are elapsed times on the Mac and VPS connection. Standalone T3 providers and Pi Builder are outside this comparison.
 
+The [OpenCode Go checks](opencode-go.md) used a separate local relay and different tasks on 21 December. Their timings are outside this comparison.
+
 ## Timing and task checks
 
 Each row covers two seven-turn sessions. Setup includes launching the benchmark relay, SSH, initializing ACP and selecting options. Cold measures the first prompt after setup. Follow-up and first answer text are medians across the remaining 12 prompts. The nearest-rank p90 is the second slowest follow-up. Total adds all 14 prompt durations, excluding setup. All times are seconds.
