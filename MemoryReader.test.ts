@@ -168,6 +168,8 @@ test("ranked search follows appends, edits in place, other scripts and numbers",
   Memory.log(mem, "main", [{ ...row(3, "coffee output"), kind: "echo" }, row(4, "Coffee again")]);
   expect(ids("coffee")).toEqual([4]);
   // Same length, inode and mtime, before the append point.
+  // Linux stamps a change by clock tick. Within one, it would look like the last.
+  Bun.sleepSync(20);
   const file = Log.path(mem, "main", mem.ends.main[0]);
   const old = fs.statSync(file);
   fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("Traefik", "Caddy77"));
