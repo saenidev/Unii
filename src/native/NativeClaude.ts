@@ -4,9 +4,13 @@ import { TOOL_SECONDS } from "../models/Subscription.ts";
 
 const workspace = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"];
 
-function prompt(uuid: string, { text, imgs }: Say) {
+function prompt(uuid: string, { text, imgs }: Say, stable: number[] = []) {
+  const cuts = [0, ...stable, text.length];
   const content = [
-    ...(text ? [{ type: "text", text }] : []),
+    // Claude Code uses three of the four cache marks a request may have. An
+    // earlier cut is found from the marked one, so one is enough.
+    ...(text ? cuts.slice(1).map((end, i) => ({ type: "text", text: text.slice(cuts[i], end),
+      ...(stable.length && i === stable.length - 1 ? { cache_control: { type: "ephemeral" } } : {}) })) : []),
     ...imgs.map(img => ({ type: "image", source: { type: "base64", media_type: img.type, data: img.data } })),
   ];
   return { type: "user", uuid, message: { role: "user", content } };
@@ -78,7 +82,7 @@ export const nativeClaude: NativeDriver = {
     const { signal, inbox, on, state } = turn;
     const id = crypto.randomUUID();
     signal.throwIfAborted();
-    const start = () => turn.send(prompt(id, { text: turn.text, imgs: turn.ask.imgs ?? [] }));
+    const start = () => turn.send(prompt(id, { text: turn.text, imgs: turn.ask.imgs ?? [] }, turn.stable));
     // The scoped URL is a capability. Keep it off argv and configure it only
     // once, before sending the first prompt to this process.
     if (state.connected) await start();

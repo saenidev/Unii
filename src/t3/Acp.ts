@@ -75,6 +75,7 @@ const liveCommands = new Set(["status", "tab", "stop", "halt", "agents", "tell"]
 
 export class Session {
   private readonly codex = new WarmCodex();
+  private readonly answered = {};
   disconnected = false;
   chat?: LiveChat;
   abort = new AbortController();
@@ -302,6 +303,7 @@ export class Session {
     const chat = Chat.workspace(user, this.id, this.pick, this.observe);
     this.chat = chat;
     chat.codex = this.codex;
+    chat.last = this.answered;
     chat.tools.nativeHarness = this.harness === "native";
     let previousUsed = -1, previousSize = -1;
     chat.context = (used, size) => {

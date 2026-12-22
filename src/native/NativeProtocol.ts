@@ -14,6 +14,9 @@ export type NativeConfig = {
 export type NativeTurn = NativeConfig & {
   ask: Ask;
   text: string;
+  // where to cut it for a cache: the next new CLI likely sends the same up
+  // to the last of these, or to one before
+  stable?: number[];
   lines: AsyncIterable<string>;
   send: (msg: object) => Promise<void>;
   on: (event: Event) => void;

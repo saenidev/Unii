@@ -76,6 +76,22 @@ test("primary native calls preserve memory across drivers and managed mode and r
     const rows=Array.from({length:mem.count},(_,i)=>Memory.read(mem,"main",i));
     for(let i=1;i<=4;i++)expect(rows.filter(r=>r?.text==="answer-"+i)).toHaveLength(1);
     expect(rows.filter(r=>r?.text==="demo output")).toHaveLength(4);
+    // Back on Native, the CLI's next turn needs none of what it did, while
+    // the view a new one would need still has it all.
+    await prompt("/unii harness native");
+    await prompt("one");
+    await prompt("two");
+    const [one,two]=requests.slice(4);
+    expect(two.nativeHarness?.since).toBe(one.nativeHarness!.id!);
+    expect(two.nativeHarness?.fresh).toBe("");
+    expect(two.blocks.map(b=>b.text).join("")).toContain("sample-gemini-4-neon");
+    // Another thread's turn is new to it.
+    const other=(await api.handle("session/new",{cwd,_meta:meta}) as any).sessionId;
+    await api.handle("session/prompt",{sessionId:other,prompt:[{type:"text",text:"from elsewhere"}]});
+    await prompt("three");
+    expect(requests[7].nativeHarness?.since).toBe(two.nativeHarness!.id!);
+    expect(requests[7].nativeHarness?.fresh).toContain("from elsewhere");
+    expect(requests[7].nativeHarness?.fresh).not.toContain("sample-");
     session.detach();
   }finally{await api.close();}
 });

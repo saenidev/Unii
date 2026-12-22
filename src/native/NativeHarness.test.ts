@@ -159,3 +159,59 @@ test("Mac permission replies cannot cross a prompt, Stop or a session",async()=>
   expect(await next).toBe(false);
   await c.close();
 });
+
+test("a running CLI gets only new messages after its own last call, else the whole change", async () => {
+  const prompts:string[] = [], cuts:(number[]|undefined)[] = [];
+  let used = 100;
+  const host = new NativeHarness("/tmp",async()=>new Response());
+  const driver: NativeDriver = {command,run:async t=>{
+    prompts.push(t.text);
+    cuts.push(t.stable);
+    t.on({$:"Context",used,size:1_000_000});
+    return "done";
+  }};
+  const run = (warm:object, history="<chat>\n1+1|pine\n2+1|oak\n</chat>\n") => {
+    const ask=input();
+    ask.blocks[0].text=history;
+    Object.assign(ask.nativeHarness!,warm);
+    return host.run(ask,driver,inbox(),ctrl(),yes,()=>{});
+  };
+  try {
+    await run({id:"a"});
+    expect(prompts[0]).toContain("2+1|oak");
+    await run({id:"b",since:"a",fresh:"3+1|elm\n"},"<chat>\n1+2|trees\n3+1|elm\n</chat>\n");
+    expect(prompts[1]).toContain("3+1|elm");
+    expect(prompts[1]).not.toContain("trees");
+    await run({id:"c",since:"b",fresh:""});
+    expect(prompts[2]).toContain("No other messages since your last reply.");
+    // Another model answered in between, so this CLI has not seen call x.
+    used = 150_000;
+    await run({id:"d",since:"x",fresh:"9+1|ash\n"},"<chat>\n1+4|forest\n9+1|ash\n</chat>\n");
+    expect(prompts[3]).toContain("1+4|forest");
+    // Past the limit a new CLI starts from the whole view.
+    await run({id:"e",since:"d",fresh:""});
+    expect(prompts[4]).toContain("Primary session");
+    expect(prompts[4]).toContain("2+1|oak");
+    expect(cuts).toEqual([[],[],[],[],[]]);
+  } finally {host.close();}
+});
+
+test("a new CLI's prompt is cut at fixed places in the view, not in the newest lines", async () => {
+  let text="", cuts:number[] = [];
+  const host = new NativeHarness("/tmp",async()=>new Response());
+  const driver: NativeDriver = {command,run:async t=>{ text=t.text; cuts=t.stable!; return "done"; }};
+  const run = async (n:number) => {
+    const ask=input();
+    ask.blocks.splice(0,1,...["<chat>\n",...Array.from({length:n},(_,i)=>i+"+1|line\n"),"</chat>\n"].map(text=>({text,mark:false})));
+    Object.assign(ask.nativeHarness!,{view:n+2,context:n+3,scope:crypto.randomUUID().replaceAll("-","").repeat(2)});
+    await host.run(ask,driver,inbox(),ctrl(),yes,()=>{});
+    return cuts.map(c=>text.slice(0,c));
+  };
+  try {
+    const a=await run(40), b=await run(60);
+    expect(a).toHaveLength(2);
+    expect(a[1]).toEndWith("\n31+1|line\n");
+    expect(b.slice(0,2)).toEqual(a);
+    expect(await run(10)).toEqual([]);
+  } finally {host.close();}
+});

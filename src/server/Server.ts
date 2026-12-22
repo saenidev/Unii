@@ -138,6 +138,8 @@ type Chat = {
   context?: (used: number, size: number) => void;
   // Runtime instructions belong to the current T3 view, never the memory tree.
   codex?: import("../models/WarmCodex.ts").WarmCodex;
+  // the session's last finished call, and what its model knows since
+  last?: { id?: string; known?: (id: number) => boolean };
   clientContext?: string;
   project?: string;
 };
@@ -655,8 +657,11 @@ export namespace Chat {
     // device workspace instructions belong to the managed runner.
     if (native) share.system = Tools.system(MASTER.split("\nThe user's computers that have unii open now")[0]);
     if (native || share.vendor !== "codex") chat.codex?.close();
+    const turnId = crypto.randomUUID().slice(0, 13);
+    const { id: since, known } = chat.last ?? {};
     const profile = viewForTurn && (native || (chat.codex && share.vendor === "codex")) ? {
-      view: view.length, context: clientBlock ? blocks.indexOf(clientBlock) : -1,
+      view: view.length, context: clientBlock ? blocks.indexOf(clientBlock) : -1, id: turnId,
+      ...(known ? { since, fresh: viewForTurn.fresh(known, mem.count, inputIds) } : {}),
       scope: Bun.SHA256.hash(JSON.stringify([mem.dir, mem.rules.fingerprint(), chat.project, chat.clientContext, Tools.list(chat.tools, "main")]), "hex"),
     } : undefined;
     const warm = !native && chat.codex && profile ? {
@@ -665,7 +670,7 @@ export namespace Chat {
     } : undefined;
     const ask = { ...share, warm, nativeHarness: native && profile ? {...profile, computer: Tools.list(chat.tools, "main").some(t => t.name === "computer")} : undefined, liveSteering: !!viewForTurn, searches: SEARCHES, server, blocks, imgs, bill };
     chat.turn = {
-      turn: crypto.randomUUID().slice(0, 13), at: Date.now(), model: chat.pick.model, effort: chat.pick.effort,
+      turn: turnId, at: Date.now(), model: chat.pick.model, effort: chat.pick.effort,
       mode: native ? "native" : viewForTurn ? "unii" : "web", thread: viewForTurn?.session, folder: chat.folder,
       asked: msgs.map((m) => m.id), shown: focus.flatMap((b) => [...b.text.matchAll(/"id":(\d+)/g)].map((m) => Number(m[1]))),
       software: msgs.filter((m) => { const t = Memory.message(mem, m.id)?.text ?? ""; return t === GOAL_NO || relayed.test(t); }).map((m) => m.id),
@@ -685,6 +690,7 @@ export namespace Chat {
     chat.call = null;
     Chat.unanswered(chat, null);
     if (chat.turn) {
+      if (chat.last) Object.assign(chat.last, end.ok ? { id: chat.turn.turn, known: chat.tools.turn?.known() } : { id: undefined, known: undefined });
       recordTurn(chat.mem.dir, { ...chat.turn, ms: Date.now() - chat.turn.at, to: chat.mem.count, end: halt.signal.aborted ? "stopped" : end.ok ? "finished" : "failed" });
       chat.turn = undefined;
     }

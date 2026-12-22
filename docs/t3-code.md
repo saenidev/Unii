@@ -51,9 +51,17 @@ separately. [Pi Builder](#pi-builder) receives just the assignment.
 
 Changing the active mode closes the reusable runner. The next call can
 take longer while it loads the shared view. Native runners reset after
-16 calls, three idle minutes, a change in scope or reported context use
-of at least 65%. A reset keeps your memory and files. If a call fails,
-inspect the workspace and `/unii recover` before retrying.
+16 calls, just under five idle minutes, a change in scope, or reported
+context use of 150,000 tokens or 65%, whichever is less. Past that, each
+step rereads more than a new runner needs to load. A reset keeps your
+memory and files. If a call fails, inspect the workspace and
+`/unii recover` before retrying.
+
+A running CLI already has its own work word for word. Each follow-up sends
+it only the messages it has not seen, mostly from other threads, and never
+a summary of what it has. A new CLI gets the whole view. For Claude Code,
+the older part of the view is marked for the prompt cache, so a second
+thread or a restart within about five minutes can reuse it.
 
 For interactive review choose **Supervised** in T3. **Full access** can
 approve requests automatically. In both modes, and for Pi Builder, the Mac
@@ -114,9 +122,8 @@ prompt for this provider. Quit one desktop app before launching another
 that shares its T3 home.
 
 In MCP only mode, Codex keeps a read-only ephemeral thread per open ACP session for
-up to 16 calls or three idle minutes. Each follow-up replaces the changed
-suffix of the Unii history view and sends current device, worker, focus and
-client instructions. Unii still assembles the full view and owns recovery.
+up to 16 calls or three idle minutes. Each follow-up adds the messages it
+has not seen and sends current device, worker and focus details. Unii still assembles the full view and owns recovery.
 A memory edit, model or tool change, failed call, cancellation, provider
 compaction or high context usage starts a fresh thread on the next call.
 Tool access is bound only during the call. Set `UNII_WARM_CODEX=0` on

@@ -88,10 +88,13 @@ export type Pay = (kind: Served, what: string, bytes?: number) => Bill;
 // Keep messages pending until the model accepts them. Chat.ended carries
 // an unconsumed suffix into the next call on the same ACP prompt.
 export type Inbox = { pending: Say[]; notify: () => void };
+// blocks before `view` are history, the one at `context` the client's
+// instructions. A CLI still running from call `since` needs only `fresh`.
+export type Warm = { view: number; context?: number; scope: string; id?: string; since?: string; fresh?: string };
 export type Ask = Pick & {
   liveSteering?: boolean;
-  nativeHarness?: { computer?: boolean; view: number; context: number; scope: string };
-  warm?: { session: import("./WarmCodex.ts").WarmCodex; view: number; context?: number; scope: string;
+  nativeHarness?: Warm & { computer?: boolean; context: number };
+  warm?: Warm & { session: import("./WarmCodex.ts").WarmCodex;
     bind: (key: string) => () => void };
   system    : string;
   blocks    : Block[];

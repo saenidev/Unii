@@ -43,6 +43,33 @@ export class TurnView {
     return true;
   }
 
+  // What a model that finishes a call now has: this view, and its own work
+  // since. Notes are Unii's, so the model never read them.
+  known(): (id: number) => boolean {
+    const { before } = this;
+    const hidden = new Set(this.hidden);
+    const own = new Set([...this.own].filter(i => Memory.message(this.mem, i)?.kind !== "note"));
+    return id => id < before ? !hidden.has(id) : own.has(id);
+  }
+
+  // The view's lines about messages a running model has not seen. A line
+  // that only sums up again what it has is left out, one that covers both
+  // is opened. The forgotten and superseded start it over (MemoryRules).
+  fresh(known: (id: number) => boolean, end = this.mem.count, skip?: ReadonlySet<number>): string {
+    const lines: string[] = [];
+    const visit = (part: Part) => {
+      const [a,b] = Memory.span(part);
+      let seen = 0;
+      for (let i = a; i <= b; i++) if (known(i)) seen++;
+      if (seen > b - a) return;
+      if (seen && part.l) Memory.halves(part).forEach(visit);
+      else lines.push(this.line(part).text);
+    };
+    for (const { part } of this.prefix) this.mem.rules.expand(part).forEach(visit);
+    for (const i of this.own) if (i < end && !skip?.has(i) && !known(i)) lines.push(this.line({ l:0, i }).text);
+    return lines.join("");
+  }
+
   private line(part: Part) {
     let text = Memory.node(this.mem, part);
     // Compaction runs independently. A slow summarizer must never hold up

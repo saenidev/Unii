@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AskAI, type Ask, type Event, type Inbox } from "../models/AskAI.ts";
-import { updateHistory } from "../models/WarmCodex.ts";
+import { nextHistory, RESTART_TOKENS } from "../models/WarmCodex.ts";
 import { EFFORTS, LABELS, Pick } from "../models/Pick.ts";
 import { KEYS } from "../shared/Config.ts";
 import { redact } from "../shared/Privacy.ts";
@@ -70,7 +70,7 @@ function open(cwd: string, scope: string, ask: Ask, driver: NativeDriver, forwar
     const stream = AskAI.lines(proc.stdout);
     const lines = { [Symbol.asyncIterator]: () => ({ next: () => stream.next() }) };
     const state: NativeTurn["state"] = {};
-    return {scope, proc, proxy, active, config, lines, state, turns:0, history:""};
+    return {scope, proc, proxy, active, config, lines, state, turns:0, history:"", id:undefined as string | undefined};
   } catch (error) {
     cleanup();
     proxy.stop(true);
@@ -84,7 +84,7 @@ export class NativeHarness {
   private host?: ReturnType<typeof open>;
   private idle?: ReturnType<typeof setTimeout>;
   private busy = false;
-  constructor(private cwd: string, private forward: Forward, private idleMs = 180000) {}
+  constructor(private cwd: string, private forward: Forward, private idleMs = 285000) {}
 
   close() {
     clearTimeout(this.idle);
@@ -134,12 +134,18 @@ export class NativeHarness {
       const h = this.host ??= open(this.cwd, scope, ask, driver, this.forward);
       h.active.binding = {url:new URL(ask.server),signal:stop};
       const tail = ask.blocks.slice(profile.view).filter((_,i)=>!h.turns || i + profile.view !== profile.context).map(b=>b.text).join("");
-      const text = (h.turns ? updateHistory(h.history,history) : ask.system + "\n\n" + prompt + "\n\n" + history) + tail;
+      const head = ask.system + "\n\n" + prompt + "\n\n";
+      const text = (h.turns ? nextHistory(h,profile,history) : head + history) + tail;
+      // A new CLI's prompt opens with the view's older lines, the same for
+      // every thread. Fixed cuts let it find what an earlier one cached.
+      const stable: number[] = [];
+      for (let n = 16; !h.turns && n < profile.view - 2; n += 16)
+        stable.push(head.length + ask.blocks.slice(0,n + 1).reduce((sum,b)=>sum + b.text.length,0));
       const usage = emptyTotals();
       const on = (event: Event) => {
         if (stop.aborted || done) return;
         if (event.$ === "Context") {
-          if (event.used >= event.size * .65) h.state.reset = true;
+          if (event.used >= Math.min(event.size * .65, RESTART_TOKENS)) h.state.reset = true;
           emit(event);
         } else if (event.kind !== "mind") {
           const cleaned = event.kind === "tool" || event.kind === "echo"
@@ -166,12 +172,13 @@ export class NativeHarness {
         if (this.host === h) this.close();
         if (!done) drain = setImmediate(() => aborted.reject(Error("Native CLI exited during the turn (" + code + ").")));
       }, error => { if (!done) aborted.reject(error); });
-      const run = driver.run({...h.config, ask:{...ask,server:h.config.server}, lines:h.lines, state:h.state,
+      const run = driver.run({...h.config, ask:{...ask,server:h.config.server}, lines:h.lines, state:h.state, stable,
         inbox, signal:stop, permit:approve, on, text, send, usage:s=>addTokens(usage,s)});
       const answer = await Promise.race([run,aborted.promise]);
       signal.throwIfAborted();
       if (!answer.trim()) throw Error("Native CLI returned an empty reply.");
       h.history = history;
+      h.id = profile.id;
       if (++h.turns >= 16 || h.state.reset) this.close();
       else this.idle = setTimeout(()=>this.close(),this.idleMs);
       return {text:answer,usage};

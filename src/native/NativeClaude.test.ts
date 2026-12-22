@@ -72,6 +72,13 @@ test("Claude connects once, streams public text and meters only this turn across
   expect(samples).toEqual(Array(2).fill({ input: 7, cached: 5, output: 2, write: 3, samples: 1 }));
 });
 
+test("Claude marks the last cut of a new prompt for the cache and loses none of its text", async () => {
+  const { turn, sent } = fixture(init, result);
+  await nativeClaude.run({ ...turn, text: "rules old lines new lines", stable: [6, 16], ask: { ...turn.ask, imgs: [] } });
+  expect(sent[1].message.content).toEqual([{ type: "text", text: "rules " },
+    { type: "text", text: "old lines ", cache_control: { type: "ephemeral" } }, { type: "text", text: "new lines" }]);
+});
+
 test("Claude asks once per command, pairs denied and MCP results, never adopts suggested rules", async () => {
   const { turn, sent, events } = fixture(init,
     { type: "assistant", message: { content: [{ type: "tool_use", id: "a", name: "Bash", input: request.request.input }] } },
