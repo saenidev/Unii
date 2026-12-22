@@ -40,6 +40,7 @@ test("approval is bound to one exact action and workspace with no intermediate V
   expect((await wa).fail).toBe(false);
   expect(fs.readFileSync(a.file, "utf8")).toBe("alpha");
   expect(a.sent.flatMap(m => m.params.update?.status ?? [])).toEqual(["pending", "in_progress", "completed"]);
+  expect(a.sent[0].params.update).toMatchObject({ title: "Write local.txt", rawInput: { file_path: "local.txt" } });
   expect(b.sent.flatMap(m => m.params.update?.status ?? [])).toEqual(["pending", "failed"]);
   await Promise.all([a.client.close(), b.client.close()]);
 });
@@ -260,6 +261,10 @@ test("the local guard refuses a shell command before T3 is asked, in MCP-only mo
   fs.writeFileSync(bin, "#!/bin/sh\nif grep -q forbidden; then echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Destroys work.\\\\nApprove with: dcg allow-once 123\"}}'; fi\n", { mode: 0o700 });
   expect(guardCommand("forbidden", root, bin)).toBe(false);
   expect(guardCommand("echo fine", root, bin)).toBe(true);
+  // The guard lets its own override through. A model may not run it.
+  for (const command of ["dcg allow-once 123", "cd x && ~/.local/bin/dcg allow-once 123", "/bin/zsh -lc 'dcg allowlist add x'"])
+    expect(guardCommand(command, root, bin)).toBe(false);
+  expect(guardCommand("dcg explain ls", root, bin)).toBe(true);
   const script = join(home, "run.ts");
   fs.writeFileSync(script, `
     const { ClientTools } = await import(${JSON.stringify(import.meta.dir + "/ClientTools.ts")});

@@ -11,7 +11,9 @@ the Mac handled authentication.
 Later on 21 December 2026, Unii moved to OpenCode 2.6.6. Its `acp`
 command takes no `--pure` or `--standalone` flag. Permission requests
 name the tool in `name`, put the path in `title` and pass `rawInput.path`.
-A declined permission cancels the prompt. The live comparison
+A declined permission cancels the prompt, so Unii sends the reason as the
+next one. Results arrive in `content`. `rawOutput` holds only the exit code
+or error. The live comparison
 (`scripts/native-smoke.ts --live --compare`) passed 16 of 16 turns across
 both models in MCP and Native modes, at 1.6 to 4.4 s per turn, with one
 11 s DeepSeek MCP outlier. T3 Code's OpenCode provider points at the

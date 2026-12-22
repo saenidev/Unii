@@ -55,15 +55,15 @@ const input = ({ text, imgs }: Say) => [
 
 // A yes/no permit can answer an approval, never supply credentials, fill
 // out a form, or grant an exception for the rest of the session.
-async function approval(turn: NativeTurn, method: string, p: any, active: boolean, changes?: object) {
+async function approval(turn: NativeTurn, method: string, p: any, active: boolean, changes: object | undefined, refuse: (why: string) => void) {
   switch (method) {
     case "item/commandExecution/requestApproval": {
       const ok = active && (!p.availableDecisions || p.availableDecisions.includes("accept")) &&
-        await turn.permit("Codex command", p, "execute", p.itemId);
+        await turn.permit("Codex command", p, "execute", p.itemId, refuse);
       return { decision: ok ? "accept" : "decline" };
     }
     case "item/fileChange/requestApproval": {
-      const ok = active && await turn.permit("Codex file change", { ...p, changes }, "edit", p.itemId);
+      const ok = active && await turn.permit("Codex file change", { ...p, changes }, "edit", p.itemId, refuse);
       return { decision: ok ? "accept" : "decline" };
     }
     case "item/permissions/requestApproval": {
@@ -93,11 +93,23 @@ function tool(item: any, completed: boolean) {
     case "mcpToolCall":
       if (completed) return item.error?.message ?? formatRawOutput(item.result?.content ?? item.result?.structuredContent, item.status);
       return (item.server === "unii" ? "" : item.server + ".") + item.tool + " " + formatRawOutput(item.arguments, "{}");
-    case "webSearch": return completed ? JSON.stringify(item.action ?? item.query) : "web_search " + item.query;
-    case "imageView": return completed ? "viewed" : "view_image " + item.path;
+    case "webSearch": {
+      if (!completed) {
+        const { type, url, query } = item.action ?? {};
+        return type === "openPage" || type === "findInPage" ? "WebFetch " + JSON.stringify({ ...item.action, url: url ?? item.query })
+          : "WebSearch " + JSON.stringify({ query: item.query || query || item.action?.queries?.join(", ") || "" });
+      }
+      const found = (item.results ?? []).filter((r: any) => r?.url)
+        .map((r: any) => [r.title, r.url, r.snippet].filter(Boolean).join("\n"));
+      return found.join("\n\n") || JSON.stringify(item.action ?? item.query);
+    }
+    case "imageView": return completed ? "viewed" : "view_image " + JSON.stringify({ path: item.path });
     case "imageGeneration": return completed ? item.savedPath ?? item.status : "image_generation";
   }
 }
+
+const failed = ({ status, exitCode, error, success }: any) =>
+  ["failed", "declined"].includes(status) || !!exitCode || !!error || success === false;
 
 async function run(turn: NativeTurn) {
   const { signal, inbox, send, on } = turn;
@@ -109,12 +121,27 @@ async function run(turn: NativeTurn) {
   let threadId = cursor.thread, turnId = "", answer = "", stopped = false;
   let next = cursor.next ?? 1, pending = 0;
   let tokens: Totals | undefined;
+  // Codex tells the model only that the user rejected a call. When the guard
+  // did, its reason follows as a note: after any correction, and never one.
+  const reasons = new Map<string, string>();
+  const notes: string[] = [];
+  let noting = false;
   const pump = () => {
-    if (stopped || signal.aborted || !turnId || pending || !inbox.pending.length) return;
+    if (stopped || signal.aborted || !turnId || pending) return;
+    const say = inbox.pending[0] ?? (notes.length ? { text: notes[0], imgs: [] } : undefined);
+    if (!say) return;
+    noting = !inbox.pending.length;
     pending = next++;
     void send({ id: pending, method: "turn/steer",
-      params: { threadId, expectedTurnId: turnId, input: input(inbox.pending[0]) } }).catch(failure.reject);
+      params: { threadId, expectedTurnId: turnId, input: input(say) } }).catch(failure.reject);
   };
+  function refuse(id: string, why: string) {
+    reasons.set(id, why);
+    // A waiting correction already explains itself.
+    if (inbox.pending.length) return;
+    notes.push("[Unii, not the user] The user did not reject your last tool call. It did not run because:\n" + why);
+    pump();
+  }
   // Leave the shared iterator open for the next turn. A failed asynchronous
   // steer write must also wake a reader waiting on a quiet provider.
   async function read() {
@@ -128,7 +155,7 @@ async function run(turn: NativeTurn) {
       if (method && id != null) {
         const active = !!turnId && p?.threadId === threadId &&
           (p.turnId === turnId || (p.turnId == null && method === "mcpServer/elicitation/request"));
-        const result = await approval(turn, method, p, active, edits.get(p?.itemId));
+        const result = await approval(turn, method, p, active, edits.get(p?.itemId), why => refuse(p.itemId, why));
         signal.throwIfAborted();
         await send(result ? { id, result } : { id, error: { code: -32601, message: "Unsupported request" } });
       } else if (method === "thread/closed" && threadId && p.threadId === threadId) {
@@ -173,9 +200,10 @@ async function run(turn: NativeTurn) {
       if (!method) {
         if (!pending || pending !== id) throw Error("Unexpected Codex reply during a turn.");
         pending = 0;
-        if (error) { stopped = true; continue; }
-        if (result?.turnId !== turnId) throw Error("Codex acknowledged a different turn.");
-        on({ $: "Entry", kind: "user", text: inbox.pending.shift()!.text });
+        if (error && !noting) { stopped = true; continue; }
+        if (!error && result?.turnId !== turnId) throw Error("Codex acknowledged a different turn.");
+        if (noting) notes.shift();
+        else on({ $: "Entry", kind: "user", text: inbox.pending.shift()!.text });
         pump();
         continue;
       }
@@ -195,9 +223,13 @@ async function run(turn: NativeTurn) {
         const completed = method === "item/completed";
         if (item.type === "agentMessage" && !completed && item.phase === "commentary") progress.add(item.id);
         if (item.type === "fileChange" && !completed) edits.set(item.id, item.changes);
-        const text = tool(item, completed);
+        // Codex names a search's query only once it is done.
+        const search = item.type === "webSearch";
+        const call = !completed || search ? tool(item, false) : undefined;
+        if (typeof call === "string" && completed === search) on({ $: "Entry", kind: "tool", of: item.id, text: call });
+        const text = completed ? reasons.get(item.id) ?? tool(item, true) : undefined;
         if (typeof text === "string")
-          on({ $: "Entry", kind: completed ? "echo" : "tool", of: item.id, text });
+          on({ $: "Entry", kind: "echo", of: item.id, text, ...(failed(item) ? { fail: true } : {}) });
         if (completed && item.type === "agentMessage" && item.text) {
           if (progress.delete(item.id) || item.phase === "commentary") {
             on({ $:"Entry", kind:"unii", text:item.text, commentary:true });
@@ -218,7 +250,9 @@ async function run(turn: NativeTurn) {
         cursor.total = tokens;
       } else cursor.reset = true;
       if (p.turn.status !== "completed") throw Error(p.turn.error?.message || "Codex turn interrupted.");
-      if (pending) throw Error("Codex finished without acknowledging a correction. Check /unii recover before continuing.");
+      if (pending && !noting) throw Error("Codex finished without acknowledging a correction. Check /unii recover before continuing.");
+      // A note's late reply must not reach the next turn.
+      if (pending) cursor.reset = true;
       cursor.thread = threadId;
       cursor.next = next;
       return answer;

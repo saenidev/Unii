@@ -1,8 +1,9 @@
 import type { Say } from "./AskAI.ts";
 import type { NativeDriver, NativeTurn } from "./NativeProtocol.ts";
 import { antigravityId } from "./Pick.ts";
-import { redact } from "./Privacy.ts";
+import { guardNote, redact } from "./Privacy.ts";
 import { formatRawOutput } from "./Subscription.ts";
+import { reported } from "./ToolRows.ts";
 import { antigravityTokens } from "./Usage.ts";
 
 function content({ text, imgs }: Say) {
@@ -17,6 +18,19 @@ function describe(call: any) {
   if (call.name === "call_mcp_tool" && input.ServerName === "unii")
     return [input.ToolName, input.Arguments ?? {}] as const;
   return [call.name || call.title || "Antigravity", input] as const;
+}
+
+// What a call returned, and whether it failed: agy completes a command that
+// exits with an error, and answers an edit with an empty object.
+function result(u: any) {
+  const { rawOutput: raw, status } = u;
+  const output = typeof raw?.output === "string" ? raw.output.replaceAll("\r\n", "\n")
+    : raw && typeof raw === "object" && !Object.keys(raw).length ? undefined
+    : raw ?? u.content?.filter((part: any) => part?.type !== "diff").map((part: any) => part.content ?? part);
+  const text = formatRawOutput(Array.isArray(output) && !output.length ? undefined : output, status);
+  // agy runs the user's guard itself, as a hook, and reports all it printed.
+  return { fail: status !== "completed" || !!raw?.exit_code,
+    text: status === "failed" && /denied by pre-tool hook/.test(text) ? guardNote(text) : text };
 }
 
 async function permission(turn: NativeTurn, params: any) {
@@ -103,8 +117,9 @@ async function run(turn: NativeTurn) {
           on({ $: "Entry", kind: "tool", of, text: redact(name + " " + formatRawOutput(input, "")) });
         }
         if (["completed", "failed", "cancelled"].includes(u.status) && tools.delete(of)) {
-          const output = u.rawOutput ?? u.content?.map((part: any) => part.content ?? part);
-          on({ $: "Entry", kind: "echo", of, text: redact(formatRawOutput(output, u.status)) });
+          const { fail, text } = result(u);
+          const diffs = reported(u.content);
+          on({ $: "Entry", kind: "echo", of, text: redact(text), ...(fail ? { fail } : {}), ...(diffs.length ? { diffs } : {}) });
         }
       }
     }

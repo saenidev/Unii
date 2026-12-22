@@ -25,7 +25,7 @@ function fixture(...messages:object[]) {
     ask:{...config,vendor:"opencode-go",system:"",blocks:[],searches:0,nativeHarness:{scope:"",view:0,context:-1}},
     lines:(async function* () { for (const msg of messages) yield JSON.stringify(msg); })(),
     send:async m=>{sent.push(m);}, on:e=>events.push(e), usage:u=>usage.push(u),
-    permit:async (...args)=>{approvals.push(args); return true;}, inbox:{pending:[],notify(){}},
+    permit:async (title,input,kind,id)=>{approvals.push([title,input,kind,id]); return true;}, inbox:{pending:[],notify(){}},
   };
   return {turn,events,sent,approvals,usage};
 }
@@ -144,7 +144,32 @@ test("Go 2.x approvals use the tool name and path, and reject a different path",
   expect(f.sent.slice(4).map(m=>m.result.outcome.optionId)).toEqual(["allow_once","reject_once"]);
 });
 
-test("Go 2.x goes on with a correction after a declined permission cancels the prompt, and names a plain decline",async()=>{
+test("Go 2.x results come from content, with failures and diffs, and web tools ask with their exact target",async()=>{
+  const done=(id:string,u:object)=>[
+    update({sessionUpdate:"tool_call_update",status:"in_progress",toolCallId:id,title:"shell",kind:"execute",rawInput:{command:id}}),
+    update({sessionUpdate:"tool_call_update",status:"completed",toolCallId:id,...u})];
+  const text=(t:string)=>({type:"content",content:{type:"text",text:t}});
+  const diff={type:"diff",path:"/fixture/a",oldText:"one",newText:"two"};
+  const options = ["allow_once","reject_once"].map(kind=>({kind,optionId:kind}));
+  const url="https://example.com";
+  const fetching=(id:number,target:string)=>({method:"session/request_permission",id,params:{sessionId:"s",options,
+    toolCall:{toolCallId:"w",name:"webfetch",title:target,kind:"fetch",rawInput:{url:target}}}});
+  const f=fixture(...start,
+    ...done("ok",{content:[text("hi\n")],rawOutput:{metadata:{exit:0}}}),
+    ...done("bad",{content:[text("no such file"),text("Exit code: 1")],rawOutput:{metadata:{exit:1}}}),
+    ...done("edit",{content:[text("Edited"),diff],rawOutput:{metadata:{}}}),
+    ...done("silent",{rawOutput:{metadata:{exit:0}}}),
+    update({sessionUpdate:"tool_call_update",status:"in_progress",toolCallId:"w",title:"webfetch",kind:"fetch",rawInput:{url}}),
+    fetching(0,"https://other.test"),fetching(1,url),chunk("done"),end(4));
+  await nativeOpenCode.run(f.turn);
+  expect(f.events.flatMap((e:any)=>e.kind==="echo"?[[e.of,e.text,e.fail,e.diffs?.length]]:[])).toEqual([
+    ["ok","hi\n",undefined,undefined],["bad","no such file\nExit code: 1",true,undefined],
+    ["edit","Edited",undefined,1],["silent","completed",undefined,undefined]]);
+  expect(f.approvals).toEqual([["webfetch",{url},"other","w"]]);
+  expect(f.sent.slice(4).map(m=>m.result.outcome.optionId)).toEqual(["reject_once","allow_once"]);
+});
+
+test("Go 2.x goes on after a declined permission cancels the prompt, with the correction or the reason",async()=>{
   const options = ["allow_once","reject_once"].map(kind=>({kind,optionId:kind}));
   const input = {command:"pwd"};
   const bash = update({sessionUpdate:"tool_call_update",status:"in_progress",name:"bash",title:"bash",kind:"execute",toolCallId:"c",rawInput:input});
@@ -161,9 +186,19 @@ test("Go 2.x goes on with a correction after a declined permission cancels the p
   expect(steered.events.filter(e=>e.$==="Entry"&&e.kind==="user")).toHaveLength(1);
   expect(steered.turn.inbox.pending).toEqual([]);
 
-  const declined = fixture(...start,bash,ask,cancelled);
-  declined.turn.permit = async()=>false;
-  await expect(nativeOpenCode.run(declined.turn)).rejects.toThrow("tool request was declined");
+  const failed = update({sessionUpdate:"tool_call_update",status:"failed",toolCallId:"c",rawOutput:{metadata:{},error:"The user declined this tool call"}});
+  const guarded = fixture(...start,bash,ask,failed,cancelled,chunk("safer"),end(5));
+  guarded.turn.permit = async(_t,_i,_k,_id,refuse)=>{refuse?.("Destroys work."); return false;};
+  expect(await nativeOpenCode.run(guarded.turn)).toBe("safer");
+  expect(guarded.sent[5].params.prompt[0].text).toContain("Destroys work.");
+  expect(guarded.events.find((e:any)=>e.kind==="echo")).toMatchObject({text:"Destroys work.",fail:true});
+  expect(guarded.events.some(e=>e.$==="Entry"&&e.kind==="user")).toBe(false);
+
+  // A model that only repeats what is declined does not go on forever.
+  const stuck = fixture(...start,...Array.from({length:6},(_,i)=>[bash,{...ask,id:i},failed,{...cancelled,id:4+i}]).flat());
+  stuck.turn.permit = async()=>false;
+  await expect(nativeOpenCode.run(stuck.turn)).rejects.toThrow("kept being declined");
+  expect(stuck.sent.filter(m=>m.method==="session/prompt")).toHaveLength(6);
 
   // A prompt cancelled for any other reason still fails, correction or not.
   const other = fixture(...start,chunk("one"),cancelled);

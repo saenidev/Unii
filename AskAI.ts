@@ -29,6 +29,7 @@ import { stream_lines } from "./Clip.ts";
 import { Machine } from "./Machine.ts";
 import type { Pick } from "./Pick.ts";
 import type { Usage } from "./Price.ts";
+import type { Diff } from "./ToolRows.ts";
 import type { RecordUsage, Totals } from "./Usage.ts";
 
 // Types
@@ -116,7 +117,7 @@ export type Flight = { begun: () => void; end: () => void };
 export type Event =
   | { $: "Context"; used: number; size: number }
   | { $: "Delta"; kind: Kind; text: string; fresh?: boolean }
-  | { $: "Entry"; kind: Kind; text: string; of?: string; commentary?: boolean; fail?: boolean }; // of: the tool call it is or answers (a call is logged with its result)
+  | { $: "Entry"; kind: Kind; text: string; of?: string; commentary?: boolean; fail?: boolean; diffs?: Diff[] }; // of: the tool call it is or answers (a call is logged with its result)
 
 // stop: who ended a call that failed (Agent.ts): the model (`fail`: it
 // answered, so the failure is its input's doing, a refusal or a stop

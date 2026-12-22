@@ -130,6 +130,39 @@ test("native Codex asks for edits and commands, grants only turn permissions, de
   expect(h.events.at(-1)).toMatchObject({ text: "detail" });
 });
 
+test("Codex hears why the guard refused a command, as a note and not as the user's words", async () => {
+  const command = { command: "/bin/zsh -lc 'git reset --hard'" };
+  for (const answer of [{ id: 5, result: { turnId: "a" } }, { id: 5, error: { message: "too late" } }]) {
+    const h = harness(...init, start(), item("commandExecution", "cmd", command, "started"),
+      request(0, "item/commandExecution/requestApproval", { ...command, itemId: "cmd" }), answer,
+      item("commandExecution", "cmd", { ...command, status: "declined" }), { id: 6, result: { turnId: "a" } },
+      item("agentMessage", "1", { text: "ok" }), finish());
+    h.turn.permit = async (_t, _i, _k, _id, refuse) => { refuse?.("Destroys work."); return false; };
+    // A correction typed later still goes through, whatever became of the note.
+    const { on } = h.turn;
+    h.turn.on = e => { on(e); if ((e as any).kind === "echo") { h.turn.inbox.pending.push({ text: "more", imgs: [] }); h.turn.inbox.notify(); } };
+    expect(await h.run()).toBe("ok");
+    expect(h.sent[5]).toMatchObject({ method: "turn/steer", params: { expectedTurnId: "a" } });
+    expect(h.sent[5].params.input[0].text).toContain("Destroys work.");
+    expect(h.sent[6].result).toEqual({ decision: "decline" });
+    expect(h.events.map((e: any) => [e.kind, e.text, e.fail])).toEqual([["tool", command.command, undefined],
+      ["echo", "Destroys work.", true], ["user", "more", undefined], ["unii", "ok", undefined]]);
+  }
+});
+
+test("a Codex search is reported once, with the query and links it ends with", async () => {
+  const results = [{ title: "Bun", url: "https://bun.sh/blog", snippet: "News" }];
+  const h = harness(...init, start(), item("webSearch", "s", { query: "", action: null }, "started"),
+    item("webSearch", "s", { query: "bun", action: { type: "search", query: "bun" }, results }),
+    item("webSearch", "p", { query: "", action: null }, "started"),
+    item("webSearch", "p", { query: "https://a.test", action: { type: "openPage", url: "https://a.test" } }), finish());
+  await h.run();
+  expect(h.events.map((e: any) => [e.kind, e.of, e.text])).toEqual([
+    ["tool", "s", 'WebSearch {"query":"bun"}'], ["echo", "s", "Bun\nhttps://bun.sh/blog\nNews"],
+    ["tool", "p", 'WebFetch {"type":"openPage","url":"https://a.test"}'], ["echo", "p", '{"type":"openPage","url":"https://a.test"}'],
+  ]);
+});
+
 test("Computer Use requires opt-in and a decision for each empty app form, and keeps details out of events", async () => {
   const app = { server: "cua_repl", pluginId: plugin, tool: "js" };
   const h = harness(...init, start(), request(11, elicit, form), request(12, elicit, { ...form, turnId: null }),

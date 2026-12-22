@@ -19,6 +19,9 @@ test("one kind of work has one name and input, whichever CLI reports it", () => 
     expect(toolRow(text)).toMatchObject({ title: "WebSearch", kind: "search", rawInput: { query: "bun" } });
   expect(toolRow('WebFetch {"url":"https://a.test","prompt":"x"}')).toMatchObject({ kind: "fetch", rawInput: { url: "https://a.test" } });
   expect(toolRow('apply_patch [{"path":"a.ts"},{"path":"b.ts"}]').locations).toEqual([{ path: "a.ts" }, { path: "b.ts" }]);
+  expect(toolRow('apply_patch [{"path":"a.ts","kind":{"type":"add"}}]').title).toBe("Write a.ts");
+  expect(toolRow(`/bin/zsh -lc "echo 'a' \\"\\$HOME\\""`).rawInput.command).toBe(`echo 'a' "$HOME"`);
+  expect(toolRow('notes.search {"q":"x"}')).toEqual(mcpRow("notes", "search", { q: "x" }));
   expect(toolRow('code_execution {"code":"1"}')).toEqual({ title: "code_execution", kind: "other", rawInput: { code: "1" } });
 });
 

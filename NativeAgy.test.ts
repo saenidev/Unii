@@ -88,6 +88,21 @@ test("AGY forwards exact per-call approvals, declines foreign or persistent gran
   ]);
 });
 
+test("AGY results carry failures and diffs, never the guard's override code", async () => {
+  const ran = (toolCallId: string, end: object) => update({ ...command, sessionUpdate: "tool_call", status: "completed", toolCallId, ...end });
+  const diff = { type: "diff", path: "/work/b", newText: "new" };
+  const { turn, events } = fixture(...start,
+    ran("a", { rawOutput: { output: "Command exited with code 1.\r\n", exit_code: 1 } }),
+    ran("b", { name: "write_file", rawOutput: {}, content: [diff] }),
+    ran("c", { status: "failed", rawOutput: "tool call denied by pre-tool hook: BLOCKED\nReason: destroys work\nApprove with: dcg allow-once 123" }),
+    chunk("done"), end(4));
+  await nativeAgy.run(turn);
+  expect(events.flatMap((e: any) => e.kind === "echo" ? [[e.of, e.text, e.fail, e.diffs]] : [])).toEqual([
+    ["a", "Command exited with code 1.\n", true, undefined], ["b", "completed", undefined, [{ path: "/work/b", newText: "new" }]],
+    ["c", "tool call denied by pre-tool hook: BLOCKED\nReason: destroys work", true, undefined],
+  ]);
+});
+
 test("AGY surfaces a denial with no assistant text and cannot release a cancelled approval", async () => {
   const denied = fixture(...start, permission(7, command), end(4));
   denied.turn.permit = async () => false;

@@ -31,4 +31,10 @@ export function redact(value: string): string {
     });
 }
 
+// The command guard's reason, without the code by which the user can override
+// it. A model that has the code could approve its own command.
+export function guardNote(reason: string): string {
+  return redact(reason.split("\n").filter(line => !/allow-once/i.test(line)).join("\n").trim()).slice(0, 2000);
+}
+
 export const containsSecret = (s: string) => redact(s) !== s || /-----BEGIN [A-Z ]*PRIVATE KEY/i.test(s);

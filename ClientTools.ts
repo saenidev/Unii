@@ -3,9 +3,9 @@
 // that action, in the current session and turn. No permission is cached.
 import { Machine, type Job } from "./Machine.ts";
 import { piBuilder } from "./PiBuilder.ts";
-import { redact } from "./Privacy.ts";
+import { guardNote, redact } from "./Privacy.ts";
 import { HostTools, boundMcpOutput, type HostServer } from "./Mcp.ts";
-import { Changes, mcpRow, toolRow, type Row } from "./ToolRows.ts";
+import { Changes, mcpRow, toolRow, unwrapped, type Row } from "./ToolRows.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
@@ -20,6 +20,15 @@ export function toolCall(id: string, job: Job) {
   const locations = files.filter((p: unknown) => typeof p === "string").map((path: string) => ({ path }));
   const title = name === "computer" ? "Mac screen · " + String(input.action) : name === "shell" ? String(input.command) : [name, ...locations.map((l: any) => l.path)].join(" ");
   return { toolCallId: id, kind, title, rawInput: input, locations };
+}
+
+// The row of a job, named as the native CLIs' rows are. What T3 asks to
+// approve is always the exact action of toolCall.
+function jobRow(id: string, job: Job) {
+  const tool = toolCall(id, job);
+  if (!["read", "write", "edit"].includes(job.name)) return tool;
+  const row = toolRow(job.name + " " + JSON.stringify(job.name === "edit" ? job.input.edits ?? [] : job.input));
+  return { toolCallId: id, ...row, locations: tool.locations };
 }
 
 export function permissionRequest(id: string, sessionId: string, toolCall: object) {
@@ -42,7 +51,7 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   const toolCallId = background ? "unii-background:" + id : id;
   const tool = toolCall(toolCallId, job);
   if (background) tool.title = background.label;
-  update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
+  update({ sessionUpdate: "tool_call", ...(background ? tool : jobRow(toolCallId, job)), status: "pending" });
   const cancelled = () => update(output(toolCallId, "failed", "Cancelled."));
   signal.addEventListener("abort", cancelled, { once: true });
   let allowed: boolean;
@@ -118,6 +127,9 @@ export function guardCommand(command:string, cwd:string, bin?:string) {
 const REFUSED = "Local command guard declined the command.";
 export function guardReason(command:string, cwd:string, bin = join(homedir(),".local/bin/dcg")): string | undefined {
   if (!existsSync(bin)) return;
+  // The guard lets its own override through. That is the user's to run.
+  if (/(?:^|[;&|(\n])\s*(?:\S*\/)?dcg\s+allow/.test(unwrapped(command) ?? command))
+    return REFUSED + "\nOnly the user can approve a command the guard refused. Ask them, or find a safer way.";
   const {HOME, USER, PATH, TMPDIR} = process.env;
   const check = Bun.spawnSync([bin],{cwd,env:{HOME, USER, PATH, TMPDIR, DCG_FAIL_CLOSED:"1"},
     stdin:Buffer.from(JSON.stringify({tool_name:"Bash",tool_input:{command},cwd})+"\n"),
@@ -128,8 +140,7 @@ export function guardReason(command:string, cwd:string, bin = join(homedir(),".l
   try {
     const out = JSON.parse(text)?.hookSpecificOutput;
     if (out?.permissionDecision === "allow") return;
-    const why = String(out?.permissionDecisionReason ?? "").split("\n").filter(line => !/allow-once/i.test(line)).join("\n").trim();
-    return [REFUSED, redact(why).slice(0,2000)].filter(Boolean).join("\n");
+    return [REFUSED, guardNote(String(out?.permissionDecisionReason ?? ""))].filter(Boolean).join("\n");
   } catch {return REFUSED;}
 }
 
@@ -271,7 +282,7 @@ export class ClientTools {
           tools.delete(event.of);
           const {id,row} = call;
           const failed = refused.delete(id) || event.fail || /(?:^|\n)(?:exit [1-9]\d*|failed)$/.test(event.text);
-          this.update(output(id, failed ? "failed" : "completed", event.text, changes.after(row)));
+          this.update(output(id, failed ? "failed" : "completed", event.text, changes.after(row, event.diffs)));
         }
       }
     };
@@ -310,9 +321,8 @@ export class ClientTools {
       progress => builder ? piBuilder(this.cwd, job.input.task, execution,
         async tool => {
           const command = tool.kind === "execute" ? tool.rawInput?.command : undefined;
-          if (command === undefined || guardCommand(String(command), this.cwd)) return this.permission(tool, execution);
-          progress(REFUSED + "\n");
-          return false;
+          return (command === undefined ? undefined : guardReason(String(command), this.cwd)) ??
+            (await this.permission(tool, execution) || "Denied by T3.");
         }, progress)
         : Machine.run({ ...job, cwd: "." }, this.cwd, execution, progress),
       controller ? {

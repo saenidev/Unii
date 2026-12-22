@@ -11,7 +11,7 @@ export type Row = { title: string; kind: Kind; rawInput: Record<string, unknown>
 
 const known: [name: string, kind: Kind, aliases: string[]][] = [
   ["Bash", "execute", ["bash", "shell", "run_command"]],
-  ["Read", "read", ["read", "read_file", "view_file"]],
+  ["Read", "read", ["read", "read_file", "view_file", "view_image"]],
   ["Edit", "edit", ["edit", "edit_file", "apply_patch", "replace_file_content", "multi_replace_file_content"]],
   ["Write", "edit", ["write", "write_file", "write_to_file", "create_file"]],
   ["NotebookEdit", "edit", ["notebookedit"]],
@@ -44,21 +44,28 @@ function command(text: string, description?: unknown): Row {
     rawInput: { command: text, ...(typeof description === "string" ? { description } : {}) } };
 }
 
+// Codex wraps each command as /bin/zsh -lc '...', in either kind of quotes.
+export function unwrapped(text: string): string | undefined {
+  const shell = text.match(/^\/\S*sh -l?c ([\s\S]+)$/)?.[1];
+  return shell?.replace(/'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g, (_, single, double, bare) =>
+    single ?? bare ?? double.replace(/\\([\\"$`])/g, "$1"));
+}
+
 // "Name {input}" as providers report a call. Codex reports a bare command.
 export function toolRow(text: string): Row {
-  const shell = text.match(/^\/\S*sh -l?c ([\s\S]+)$/);
-  if (shell) {
-    const quoted = shell[1].match(/^'([\s\S]*)'$/);
-    return command(quoted ? quoted[1].replaceAll("'\\''", "'") : shell[1]);
-  }
+  const shell = unwrapped(text);
+  if (shell !== undefined) return command(shell);
   const [head] = text.split(/\s/, 1);
   const json = text.slice(head.length + 1);
   const tool = names.get(head.toLowerCase());
   const parsed = parse(json);
   const input = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+  // A plugin's MCP tool, which Codex reports as server.tool.
+  const mcp = !tool && json.startsWith("{") && head.match(/^([\w-]+)\.([\w-]+)$/);
+  if (mcp) return mcpRow(mcp[1], mcp[2], input);
   if (!tool) return { title: (input ? head : text.split("\n")[0]).slice(0, 200), kind: "other", rawInput: input ?? {} };
   const { name, kind } = tool;
-  if (kind === "execute") return command(field(input, json, COMMANDS) ?? json, input?.description);
+  if (kind === "execute") return command(field(input, json, COMMANDS) ?? json, input?.description ?? input?.toolSummary);
   // The variant is how T3 tells a web search from a file search.
   if (name === "WebSearch")
     return { title: name, kind, rawInput: { variant: "websearch", query: field(input, json, QUERIES) ?? json } };
@@ -66,8 +73,10 @@ export function toolRow(text: string): Row {
   const paths: string[] = (Array.isArray(parsed) ? parsed.map(c => c?.path) : [field(input, json, PATHS)])
     .filter(p => typeof p === "string");
   if (kind === "search") return { title: name, kind, rawInput: { pattern: field(input, json, QUERIES), path: paths[0] } };
-  // The diff carries an edit's text.
-  return { title: [name, ...paths].join(" ").slice(0, 200), kind, locations: paths.map(path => ({ path })),
+  // Codex creates files with the tool it edits them with. The diff carries an
+  // edit's text.
+  const added = Array.isArray(parsed) && parsed.length > 0 && parsed.every(c => c?.kind?.type === "add");
+  return { title: [added ? "Write" : name, ...paths].join(" ").slice(0, 200), kind, locations: paths.map(path => ({ path })),
     rawInput: { ...(kind === "edit" ? {} : input), file_path: paths[0] } };
 }
 
@@ -90,6 +99,18 @@ function read(file: string): Text {
   } catch (e) { return (e as { code?: string }).code === "ENOENT" ? null : undefined; }
 }
 
+export type Diff = { path: string; oldText?: string; newText: string };
+
+// The diffs in a provider's own result. Antigravity can report a file only
+// once it is written, too late to read what was there before.
+export function reported(content: unknown): Diff[] {
+  return (Array.isArray(content) ? content : []).flatMap(part => {
+    const { type, path, oldText, newText } = part ?? {};
+    return type === "diff" && typeof path === "string" && typeof newText === "string" && newText.length + (oldText?.length ?? 0) <= 2 * MAX
+      ? [{ path, ...(typeof oldText === "string" ? { oldText } : {}), newText }] : [];
+  });
+}
+
 export class Changes {
   private files = new Map<string, { open: number; text: Text }>();
   constructor(private cwd: string) {}
@@ -106,7 +127,13 @@ export class Changes {
     }
   }
 
-  after(row: Located) {
+  after(row: Located, given: Diff[] = []) {
+    const seen = this.changed(row);
+    return given.length ? given.map(({ path, oldText, newText }) => ({ type: "diff", path,
+      ...(oldText === undefined ? {} : { oldText: redact(oldText) }), newText: redact(newText) })) : seen;
+  }
+
+  private changed(row: Located) {
     return this.paths(row).flatMap(({ path, file }) => {
       const seen = this.files.get(file);
       if (!seen) return [];

@@ -7,18 +7,20 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { clip } from "./Clip.ts";
 import { redact } from "./Privacy.ts";
+import { toolRow } from "./ToolRows.ts";
 import type { Out } from "./Agent.ts";
 
+// The answer is "allow", or why not. A dismissed question is a refusal.
 const guard = `export default function(pi) {
   pi.on("tool_call", async ({toolName, input}, ctx) => {
-    if (!await ctx.ui.confirm(toolName, JSON.stringify(input)))
-      return {block:true, reason:"Declined by Unii"};
+    const answer = await ctx.ui.input(toolName, JSON.stringify(input));
+    if (answer !== "allow") return {block:true, reason:answer || "Declined by Unii"};
   });
   pi.registerCommand("unii-guard", {description:"Unii approval bridge", handler:async()=>{}});
 }`;
 
 export async function piBuilder(cwd: string, task: string, signal: AbortSignal,
-  approve: (tool: { toolCallId: string; kind: string; title: string; rawInput: any }) => Promise<boolean>, progress: (text: string) => void): Promise<Out> {
+  approve: (tool: { toolCallId: string; kind: string; title: string; rawInput: any }) => Promise<true | string>, progress: (text: string) => void): Promise<Out> {
   signal.throwIfAborted();
   if (typeof task !== "string" || !task.trim()) throw Error("Give Pi Builder a self-contained assignment.");
   const home = homedir();
@@ -45,7 +47,11 @@ export async function piBuilder(cwd: string, task: string, signal: AbortSignal,
     child.stderr.resume();
     signal.addEventListener("abort", stop, {once:true});
     const send = (msg: object) => child.stdin.write(JSON.stringify(msg) + "\n");
-    let last: any, started = false, actions = 0;
+    let last: any, started = false;
+    // What it did so far, on Pi Builder's one row. It can outlive the turn,
+    // where new rows have no place.
+    const steps = new Map<string, string>();
+    const show = () => progress([...steps.values()].slice(-40).join("\n") + "\n");
     try {
       send({type:"get_commands"});
       for await (const line of lines) {
@@ -67,17 +73,24 @@ export async function piBuilder(cwd: string, task: string, signal: AbortSignal,
           } else if (e.command === "prompt" && e.data?.disposition === "handled") throw Error("Pi did not start.");
         } else if (e.type === "extension_ui_request") {
           if (e.method === "notify") continue;
-          if (!started || e.method !== "confirm" || !["bash","read","write","edit"].includes(e.title))
+          if (!started || e.method !== "input" || !["bash","read","write","edit"].includes(e.title))
             throw Error("Unexpected Pi permission request.");
-          const input = JSON.parse(e.message);
+          const input = JSON.parse(e.placeholder);
           const kind = e.title === "bash" ? "execute" : e.title === "read" ? "read" : "edit";
           const title = "Pi Builder · " + e.title + " " + (input.command ?? input.path);
-          const allowed = await approve({ toolCallId:crypto.randomUUID(), kind, title, rawInput:input,
+          const answer = await approve({ toolCallId:crypto.randomUUID(), kind, title, rawInput:input,
             ...(input.path ? {locations:[{path:input.path}]} : {}) });
-          if (!allowed) throw Error("Pi Builder action declined.");
           signal.throwIfAborted();
-          progress("Pi Builder · " + (++actions) + " · " + e.title + "\n");
-          send({type:"extension_ui_response", id:e.id, confirmed:true});
+          // As Claude Code does, hear why and go on.
+          send({type:"extension_ui_response", id:e.id, value:answer === true ? "allow" : answer});
+        } else if (e.type === "tool_execution_start") {
+          steps.set(e.toolCallId, "… " + redact(toolRow(e.toolName + " " + JSON.stringify(e.args)).title));
+          show();
+        } else if (e.type === "tool_execution_end" && steps.has(e.toolCallId)) {
+          const lines = (e.result?.content ?? []).map((p:any) => p.text ?? "").join("\n").trim().split("\n");
+          const why = e.isError ? (lines.find((l:string) => l.startsWith("Reason: ")) ?? lines.at(-1)).slice(0,200) : "";
+          steps.set(e.toolCallId, (e.isError ? "✗" : "✓") + steps.get(e.toolCallId)!.slice(1) + (why ? "\n    " + redact(why) : ""));
+          show();
         } else if (e.type === "message_end" && e.message.role === "assistant") last = e.message;
         else if (e.type === "agent_settled" && started) {
           const answer = clip();

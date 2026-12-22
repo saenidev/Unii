@@ -210,7 +210,8 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
             const result = await host.run(input, drivers[route], inbox, active, permit,
               event => {
                 display(event);
-                if (event.$ !== "Delta") send({local:"modelEvent", id, event});
+                // A diff is for T3's row alone.
+                if (event.$ !== "Delta") send({local:"modelEvent", id, event: "diffs" in event ? {...event, diffs:undefined} : event});
               });
             if (route === "opencode-go") observed(input, true, "");
             return {...result, consumed: forwarded - inbox.pending.length};
