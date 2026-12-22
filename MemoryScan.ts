@@ -3,6 +3,7 @@
 import { Log, SLOT, type LogReader } from "./MemoryLog.ts";
 import type { RE2JS } from "re2js";
 import { redact } from "./Privacy.ts";
+import { PassageIndex } from "./MemoryIndex.ts";
 
 export type Message = { i: number; text: string; date: string; kind: string; source?: string; sourceId?: number; more?: boolean; imported?: boolean; thread?: string; project?: string };
 export function checked(row: Message | null, id: number): Message {
@@ -15,10 +16,12 @@ const ROWS = 128;
 const RUN = 128 * 1024;
 const BUDGET = 4 * 1024 * 1024;
 
-type Entry = { msg: Message; lower?: string; folded?: string; match?: { key: symbol; at: number } };
+type Entry = { msg: Message; lower?: string; match?: { key: symbol; at: number } };
 type Block = { index: Buffer; data: Buffer; entries: Entry[]; cost: number };
 
 export class SearchCache {
+  // Ranked search keeps its own index. This cache serves literal search.
+  readonly index = new PassageIndex();
   private blocks = new Map<number, Block>();
   private used = 0;
   private previous?: { pattern: RE2JS; key: symbol };

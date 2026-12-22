@@ -7,6 +7,7 @@ import type { RE2JS } from "re2js";
 import { Log, type LogReader } from "./MemoryLog.ts";
 import { checked, SearchCache, type Message } from "./MemoryScan.ts";
 import { MemoryRules } from "./MemoryRules.ts";
+import type { Doc } from "./MemoryIndex.ts";
 
 type Part = { l: number; i: number };
 type Query = { query: string; before?: number; limit: number; includeTools: boolean };
@@ -116,53 +117,34 @@ export class Snapshot {
     return { warning: boundary, hits, nextBefore: i || null };
   }
 
+  // Rank the best passage of each message. `score` compares hits of one query
+  // only. `coverage` is the share of the query's distinctive words in the excerpt.
   find(words: string, top: number, recent = false, scope: Focus = {}) {
-    const phrase = fold(words);
-    const terms = [...new Set(phrase.match(/[\p{L}\p{N}_]+/gu) ?? [])];
-    if (!terms.length) throw Error("Supply at least one search term.");
-    const best: { msg: Message; at: number; score: number }[] = [];
-    const boosted = !!(scope.project || scope.thread || this.rules.size);
-    for (const entry of this.cache.scan(this.log, Math.min(this.count,scope.before ?? this.count), 0)) {
-      const id = entry.msg.i;
-      if (this.rules.hidden(id) || (scope.visible && !scope.visible(id))) continue;
-      const rule = this.rules.get(id);
-      const msg = this.rules.apply(entry.msg);
-      if (msg.kind === "tool" || msg.kind === "echo") continue;
-      const body = rule?.correction ? fold(msg.text) : (entry.folded ??= fold(msg.text));
-      let first = Infinity, matched = 0;
-      for (const term of terms) {
-        const at = body.indexOf(term);
-        if (at < 0) continue;
-        first = Math.min(first, at);
-        matched++;
-      }
-      if (!matched) continue;
-      const score = matched + (body.includes(phrase) ? 1 : 0) + (msg.kind === "note" ? 0.5 : 0)
-        + (scope.project && scope.project === msg.project ? 1.25 : 0)
-        + (scope.thread && scope.thread === msg.thread ? 0.5 : 0)
-        + (rule?.pinned ? 1 : 0) + (rule?.correction ? 1 : 0);
-      // Scanning newest first already breaks ties by descending ID. Keep
-      // only the winners, and slice excerpts once after ranking is final.
-      if (best.length === top && score <= best[top - 1].score) continue;
-      let pos = best.length;
-      while (pos > 0 && best[pos - 1].score < score) pos--;
-      best.splice(pos, 0, { msg, at: Math.max(0, first - 80), score });
-      if (best.length > top) best.pop();
-      // With a full set of exact-phrase notes every term has matched and
-      // even a perfect older note loses the tie. There is no heuristic cutoff.
-      if (!boosted && best.length === top && best[top - 1].score === terms.length + 1.5) break;
-    }
-    if (recent) best.sort((a, b) => b.msg.i - a.msg.i);
-    const hits = best.map(({ msg, at, score }) => ({
-      id: msg.i, kind: msg.kind, thread: msg.thread, date: msg.date, at, excerpt: msg.text.slice(at, at + 380), score,
+    if (!/[\p{L}\p{N}]/u.test(words)) throw Error("Supply at least one search term.");
+    const before = Math.min(this.count, scope.before ?? this.count);
+    const edited = this.rules.describe().filter(r => r.corrected && r.id < before && !this.rules.hidden(r.id));
+    const corrected = new Set(edited.map(r => r.id));
+    const weigh = (doc: Doc) => {
+      if (doc.id >= before || this.rules.hidden(doc.id) || (scope.visible && !scope.visible(doc.id))) return 0;
+      const fixed = "edited" in doc;
+      if (corrected.has(doc.id) && !fixed) return 0;
+      return (doc.relayed ? 0.7 : KIND[doc.kind] ?? 1) * (fixed ? 1.3 : 1) * (this.rules.get(doc.id)?.pinned ? 1.3 : 1)
+        * (scope.project && scope.project === doc.project ? 1.35 : 1)
+        * (scope.thread && scope.thread === doc.thread ? 1.1 : 1);
+    };
+    const best = this.cache.index.rank(this.log, this.count, words, weigh,
+      edited.map(r => ({ ...this.message(r.id), edited: true }))).slice(0, top);
+    if (recent) best.sort((a, b) => b.id - a.id);
+    const hits = best.map(({ id, score, coverage, passage, doc }) => ({
+      id, kind: doc.kind, thread: doc.thread, date: doc.date, at: passage.at, excerpt: passage.text,
+      score: +score.toFixed(3), coverage: +coverage.toFixed(2),
     }));
     return { warning: boundary, hits };
   }
 }
 
-const fold = (s: string) => /[^\x00-\x7f]/.test(s)
-  ? s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
-  : s.toLowerCase();
+// Short notes are written to be kept. An agent's report is evidence, once removed.
+const KIND: Record<string, number> = { note: 1.15, user: 1.05, unii: 1, work: 0.85 };
 
 // Reuse the read-only SQLite connection and its prepared statement. Resolve
 // membership on every request, with fresh file descriptors for the indexes

@@ -3,10 +3,10 @@
 import type { Memory } from "./Memory.ts";
 import { Snapshot, type Focus } from "./MemoryReader.ts";
 import { SearchCache } from "./MemoryScan.ts";
+import { queryTerms } from "./MemoryIndex.ts";
 import { redact } from "./Privacy.ts";
 
 const caches = new WeakMap<Memory, SearchCache>();
-const noise = new Set("the and for with this that what when how about use can you your from into should are was will please some where project".split(" "));
 
 export function snapshot(mem: Memory) {
   let cache = caches.get(mem);
@@ -27,14 +27,16 @@ export function focusBlock(mem: Memory, text: string, scope: Focus) {
     const label = [hit.pinned && "pinned", hit.corrected && "corrected"].filter(Boolean).join(", ");
     lines.set(hit.id, label + " • " + hit.excerpt);
   }
-  const words = [...new Set(redact(text).toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [])]
-    .filter(w => !noise.has(w) && w.length < 64).slice(0, 10).join(" ");
-  if (words) {
+  const query = redact(text).slice(0, 1200);
+  const terms = queryTerms(query).length;
+  if (terms) {
     // Skip tool output. Existing summaries still cover the rest of history.
-    const best = reader.find(words, 6, false, scope);
+    const best = reader.find(query, 6, false, scope);
     for (const hit of best.hits) {
       if (lines.size >= 7) break;
-      if (lines.has(hit.id) || (hit.kind !== "note" && hit.score < 2)) continue;
+      // One shared word is a coincidence, unless it's all there was to ask.
+      const enough = hit.coverage * terms >= 2 && hit.coverage >= 0.3 || hit.kind === "note" && hit.coverage >= 0.5;
+      if (lines.has(hit.id) || !enough) continue;
       const row = reader.message(hit.id);
       const where = row.project && scope.project ?
         row.project === scope.project ? "this project" : "other project" : "account";

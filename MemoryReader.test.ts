@@ -122,10 +122,10 @@ test("reverse scans cross day files, unindexed acts, byte limits and the 2500-ro
   expect(recall(2500).hits.map(h => h.id)).toEqual([12]);
   expect(recall(4000)).toEqual(recall(4000));
   expect(search("test 0", 1, true).hits[0].id).toBe(0);
-  expect(reader.read(v => v.find("CAFE 한글", 40)).hits[0].score).toBe(3);
+  expect(reader.read(v => v.find("CAFE 한글", 40)).hits[0].coverage).toBe(1);
 });
 
-test("ranking keeps the same phrases, note boost, deduped terms, ties and brief order", () => {
+test("ranking prefers exact phrases, notes and recent ties, and never tool output", () => {
   const mem = account(5);
   Memory.log(mem, "main", [
     { ...row(0, "Café SQL"), kind: "note" }, row(1, "SQL then CAFE"), row(2, "cafe sql"),
@@ -133,10 +133,48 @@ test("ranking keeps the same phrases, note boost, deduped terms, ties and brief 
     { ...row(6, "cafe sql"), kind: "echo" }, { ...row(7, "cafe sql"), kind: "tool" },
   ]);
   const ranked = reader.read(s => s.find("café sql", 4));
-  expect(ranked.hits.map(h => [h.id, h.score])).toEqual([[0, 3.5], [5, 3], [2, 3], [1, 2]]);
+  expect(ranked.hits.map(h => h.id)).toEqual([0, 5, 2, 1]);
+  expect(ranked.hits.every(h => h.coverage === 1)).toBe(true);
   expect(reader.read(s => s.find("café sql", 4, true)).hits.map(h => h.id)).toEqual([5, 2, 1, 0]);
-  expect(reader.read(s => s.find("sql SQL", 1)).hits[0].score).toBe(1.5);
+  expect(reader.read(s => s.find("sql SQL", 1)).hits).toEqual(reader.read(s => s.find("sql", 1)).hits);
   expect(() => reader.read(s => s.find("...", 4))).toThrow();
+});
+
+test("a short answer beats a long message that happens to contain every word", () => {
+  const mem = account(7);
+  const filler = "it was with the server and out of the way that we ran some storage of that sort. ";
+  Memory.log(mem, "main", [
+    row(0, "The lease ends on 4 May."), row(1, filler.repeat(120)),
+    row(2, "Start. " + "Unrelated words here. ".repeat(60) + "The deposit comes back when a new tenant signs. " + "More unrelated words. ".repeat(60)),
+    row(3, "within wither withhold"),
+  ]);
+  const find = (q: string) => reader.read(s => s.find(q, 4)).hits;
+  expect(find("when does it end, the leases?")[0].id).toBe(0);
+  // Whole words only. "it" used to match "with".
+  expect(find("it with").some(h => h.id === 3)).toBe(false);
+  const [hit] = find("tenants signing for the deposit");
+  expect([hit.id, hit.excerpt.includes("deposit comes back")]).toEqual([2, true]);
+  expect(hit.at).toBeGreaterThan(1000);
+  expect(find("zebra")).toEqual([]);
+});
+
+test("ranked search follows appends, edits in place, other scripts and numbers", () => {
+  const mem = account(8);
+  Memory.log(mem, "main", [row(0, "我想买一杯咖啡"), row(1, "Traefik v3.6.25 is live"), row(2, "toneScorer released")]);
+  const ids = (q: string) => reader.read(s => s.find(q, 5)).hits.map(h => h.id);
+  expect(ids("咖啡")).toEqual([0]);
+  expect(ids("3.6.25")).toEqual([1]);
+  expect(ids("tone scorer")).toEqual([2]);
+  Memory.log(mem, "main", [{ ...row(3, "coffee output"), kind: "echo" }, row(4, "Coffee again")]);
+  expect(ids("coffee")).toEqual([4]);
+  // Same length, inode and mtime, before the append point.
+  const file = Log.path(mem, "main", mem.ends.main[0]);
+  const old = fs.statSync(file);
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("Traefik", "Caddy77"));
+  fs.utimesSync(file, old.atime, old.mtime);
+  expect(ids("traefik")).toEqual([]);
+  expect(ids("caddy77")).toEqual([1]);
+  expect(ids("coffee")).toEqual([4]);
 });
 
 test("a changed index cannot serve an old match or read past a corrupt slot", () => {

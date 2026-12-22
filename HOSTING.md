@@ -80,7 +80,7 @@ Hermes turns enter the same account history as T3.
 | `uniichat_status` | Message count, write capability and root summary availability |
 | `uniichat_search` | Case-insensitive literal substring with cursors |
 | `uniichat_recall` | Case-insensitive RE2 pattern with cursors |
-| `uniichat_find` | Rank original entries by words, phrases and durable note status |
+| `uniichat_find` | Rank original entries by their best-matching passage, with extra weight for phrases, notes and the current project |
 | `uniichat_brief` | The top matches for a topic in reverse arrival order |
 | `uniichat_zoom` | Read an original by ID or open a multi-message block into its two children |
 | `uniichat_note` | Append a durable note through the host, enabled only with `--write` |
@@ -143,13 +143,15 @@ binaries, run the following on the same machine.
 
 The benchmark creates a disposable account and checks that the tool list
 and complete responses match. It measures startup, first calls and warm
-medians. The full-scan case has no perfect match. The reader batches
+medians. Two builds with different ranking return different hits, so compare
+builds that rank alike. The full-scan case has no perfect match. The reader batches
 adjacent log rows and rechecks both index and content bytes before reusing
 parsed text. It limits the cache to a 4 MiB budget for source bytes and
 row charges, plus the runtime cost of parsed and normalized strings.
-Summaries are read fresh. No secondary database or persistent index is
-needed. The search window, scoring, case folding, RE2 matching and page
-sizes are unchanged.
+Summaries are read fresh. `find` and `brief` keep a passage index in memory,
+built from the log on first use. Later calls read only what was appended,
+after checking that nothing before it changed. No secondary database or
+persistent index is needed.
 
 ### Deployment
 
