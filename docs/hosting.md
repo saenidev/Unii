@@ -182,6 +182,21 @@ persistent index is needed.
    no local Parakeet installation. Use the Mac T3 client for voice.
 6. To connect Hermes, follow the [Hermes setup](../deploy/hermes/README.md).
 
+### Checking CLI updates
+
+The Mac install includes a check for updates to Codex, Claude Code,
+Antigravity and OpenCode. Run it on a schedule, such as hourly with launchd:
+
+    bun ~/.config/uniichat/current/cli-check.js
+
+It compares version numbers, which uses no tokens. When a CLI or Unii itself
+has changed, it sends two short prompts to a small model in a temporary
+folder: read a file, then call a Unii tool. A failed test runs once more
+before it counts. macOS then shows a notification, and another one when the
+CLI works again. A failing CLI is retried every six hours. The scheduled job
+needs the same `PATH` as T3. Add `--force` to test every CLI now. Results are
+in `~/.config/uniichat/cli-check/state.json`.
+
 ### Migration and recovery
 
 `src/memory/MigrateMemory.ts` is a one-time offline converter. Its destination must

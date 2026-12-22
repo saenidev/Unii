@@ -16,6 +16,7 @@ import * as path from "node:path";
 import type { Out } from "../models/Agent.ts";
 import { CAP, clip, clip_end } from "../shared/Clip.ts";
 import { Computer } from "./Computer.ts";
+import { spill } from "./Spill.ts";
 
 // Types
 // =====
@@ -60,7 +61,7 @@ export const INT = { type: "integer" };
 const EDIT = { type: "object", properties: { path: STR, old: STR, new: STR, all: { type: "boolean" } }, required: ["path", "old", "new"] };
 
 export const TOOLS: Spec[] = [
-  spec("shell", "Run a command with the device's shell ($SHELL -c), stdout and stderr together, and return its output, then its exit code and time, as (exit 0 in 0.4 s); output past " + CAP + " characters keeps its head and tail. Each call is a new shell. The call waits until the command and everything holding its output end, so give background jobs their own output file. Background jobs live only while unii is open on the device: closing it kills every process the calls started.", { command: STR }, ["command"]),
+  spec("shell", "Run a command with the device's shell ($SHELL -c), stdout and stderr together, and return its output, then its exit code and time, as (exit 0 in 0.4 s); output past " + CAP + " characters keeps its head and tail, and names a file with all of it. Each call is a new shell. The call waits until the command and everything holding its output end, so give background jobs their own output file. Background jobs live only while unii is open on the device: closing it kills every process the calls started.", { command: STR }, ["command"]),
   spec("read", "Read a text file. offset: the first line to show (from 1); limit: how many lines; at: the character of the first line to start from. It ends saying the lines shown, as [lines 4-7 of 15]; output past " + CAP + " characters comes in pages, saying where to go on.", { path: STR, offset: INT, limit: INT, at: INT }, ["path"]),
   spec("write", "Write a whole file, making its directories. Answers a unified diff of what changed (a new file: all its lines added).", { path: STR, content: STR }, ["path", "content"]),
   spec("edit", "Replace text in files: the edits in order, each on its file as the edits before it left it. old must match exactly, whitespace included, and only once, unless all is true, which replaces every match. If any edit fails, no file is changed. Answers a unified diff of each file.", { edits: { type: "array", items: EDIT, minItems: 1 } }, ["edits"]),
@@ -173,6 +174,7 @@ export namespace Machine {
       detached : true,
     });
     const out = clip();
+    const all = spill();
     // Emit bounded snapshots, never a partial line (a token can span reads).
     // Only arm a timer when more output arrives. Fast commands send no extras.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -193,6 +195,7 @@ export namespace Machine {
     try {
       for (let got = await reader.read(); !got.done; got = await reader.read()) {
         out.add(got.value);
+        all.add(got.value);
         if (progress && !timer && got.value.includes("\n")) timer = setTimeout(flush, 800);
       }
     } catch {}
@@ -201,7 +204,8 @@ export namespace Machine {
     signal.removeEventListener("abort", kill);
     const time = ((performance.now() - start) / 1000).toFixed(1) + " s";
     const exit = signal.aborted ? "stopped" : proc.signalCode ? "killed by " + proc.signalCode : "exit " + code;
-    const text = out.text().replace(/\n$/, "");
+    const kept = all.end();
+    const text = out.text().replace(/\n$/, "") + (kept && "\n" + kept);
     return { text: (text === "" ? "" : text + "\n") + "(" + exit + " in " + time + ")", fail: exit !== "exit 0" };
   }
 

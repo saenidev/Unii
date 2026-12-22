@@ -18,6 +18,7 @@ try {
     await sign("uniichat-t3", "dev.uniichat.t3");
     await $`bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig ${root}/src/terminal/Term.ts --outfile ${dist}/unii`;
     await sign("unii", "dev.uniichat.terminal");
+    await $`bun build --target bun --outdir ${dist} ${root}/scripts/cli-check.ts ${root}/scripts/native-smoke.ts`;
   }
   if (process.argv.includes("--hermes")) {
     await $`bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig ${root}/src/t3/Hermes.ts --outfile ${dist}/uniichat-hermes`;

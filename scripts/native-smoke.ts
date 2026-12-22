@@ -86,7 +86,7 @@ await Promise.all(models.map(async ([vendor,m]) => {
           if (title.startsWith("Run native ") && (input as any).cwd===cwd) return true;
           const detail = input as any;
           if (detail.ServerName==="unii" && detail.ToolName==="zoom" && detail.Arguments?.id===3 && detail.Arguments?.n===1) return true;
-          if (title==="read" && [join(cwd,"nonce.txt"),"nonce.txt"].includes(detail.filePath) || detail.command==="/bin/zsh -lc 'cat nonce.txt'" || detail.command==="cat nonce.txt" || [cwd+"/nonce.txt","nonce.txt"].includes(detail.file_path) && title==="Read" ||
+          if (title==="read" && [join(cwd,"nonce.txt"),"nonce.txt"].includes(detail.filePath) || /^\/bin\/(?:zsh|bash) -l?c 'cat nonce\.txt'$/.test(detail.command) || detail.command==="cat nonce.txt" || [cwd+"/nonce.txt","nonce.txt"].includes(detail.file_path) && title==="Read" ||
               /zoom/i.test(title) && detail.id===3 && detail.n===1) return true;
           console.log(JSON.stringify({model:m.label,request:redact(title).slice(0,100),keys:Object.keys(input),command:redact(String(detail.command)).slice(0,90)}));
           denied++;

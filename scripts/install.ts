@@ -31,6 +31,12 @@ for (const name of bins) {
   fs.renameSync(target + ".new", target);
 }
 
+// The CLI check runs this build's own code (scripts/cli-check.ts).
+for (const name of memoryOnly ? [] : ["cli-check.js", "native-smoke.js"]) {
+  const built = path.join(import.meta.dir, "..", "dist", name);
+  if (fs.existsSync(built)) fs.copyFileSync(built, path.join(dest, name));
+}
+
 const current = path.join(root, "current");
 if (fs.lstatSync(current, { throwIfNoEntry: false }) && !fs.lstatSync(current).isSymbolicLink()) {
   throw Error("Expected a symlink for " + current);

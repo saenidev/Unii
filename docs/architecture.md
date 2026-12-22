@@ -46,6 +46,17 @@ Provider instructions and tool schemas can differ, so an identical
 memory view can still produce different input counts and answers.
 [Compare the modes in T3](t3-code.md#choose-the-execution-mode).
 
+## What Unii leaves to the CLIs
+
+Native is the default, so Codex, Claude Code, Antigravity and OpenCode bring
+their own file tools, web tools and context handling, and improve them on
+their own. Unii adds memory, T3 integration and shared services. Its own tool
+loop still runs **MCP only**, summaries and Hermes. It gets fixes when one of
+those breaks, and no features just to match a CLI.
+
+A CLI update can still break the link. [The CLI check](hosting.md#checking-cli-updates)
+tests each new version and tells you if something stopped working.
+
 ## Finding and correcting decisions
 
 [Project-aware recall](../src/memory/MemoryFocus.ts) ranks relevant messages from the history visible to the turn. [Search](../src/memory/MemoryScan.ts) can scan the original text even when a summary leaves out a detail. Other agents can look up the same message IDs through the [MCP connector](hosting.md#tool-surface).
