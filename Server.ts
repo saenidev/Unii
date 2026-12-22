@@ -40,7 +40,8 @@ import { Cloud, type Account, type User } from "./Cloud.ts";
 import { Disk } from "./Disk.ts";
 import { redact } from "./Privacy.ts";
 import { focusBlock } from "./MemoryFocus.ts";
-import { recordUsage } from "./Usage.ts";
+import { recordTurn, recordUsage, type TurnRecord } from "./Usage.ts";
+import { relayed } from "./MemoryIndex.ts";
 import { preflight } from "./Providers.ts";
 import { checkpoint } from "./Recovery.ts";
 import type { Edit } from "./MemoryRules.ts";
@@ -118,6 +119,8 @@ type Chat = {
   sent  : Msg[];
   wait  : Msg[];
   next  : Msg[];
+  folder?: string; // the project's, as named
+  turn? : Omit<TurnRecord, "ms" | "to" | "end">; // the call running (Chat.ended)
   halt  : AbortController;
   live  : Live[];
   calls : Record<string, string>; // its tool calls awaiting their results, by id (Chat.on)
@@ -407,7 +410,7 @@ export namespace Chat {
   export function share(chat: Chat): Share {
     const system = Tools.system(MASTER);
     return { ...Pick.ask(chat.pick), system, searches: 0, server: "", clientModel: chat.tools.clientModel,
-      meter: row => recordUsage(chat.mem.dir, row) };
+      meter: row => recordUsage(chat.mem.dir, chat.turn && row.service === "chat" ? { ...row, turn: chat.turn.turn } : row) };
   }
 
   // at rest (nothing runs): pays, and lets go of a chat nobody views;
@@ -641,8 +644,9 @@ export namespace Chat {
     chat.socks.forEach((sock) => Chat.show(chat, sock));
     const bill = mem.pay?.("chat", String(msgs[0].id));
     const clientBlock = chat.clientContext ? { text: chat.clientContext + "\n\n", mark: false } : undefined;
+    const focus = focusBlock(mem, text, { project: chat.project, thread: viewForTurn?.session, before: from, visible: viewForTurn?.visible });
     const blocks = [...view, Tools.devices(chat.tools), Tools.at_work(chat.tools),
-      ...focusBlock(mem, text, { project: chat.project, thread: viewForTurn?.session, before: from, visible: viewForTurn?.visible }),
+      ...focus,
       ...(clientBlock ? [clientBlock] : []),
       { text: HEAD + text, mark: true }];
     const share = Chat.share(chat);
@@ -660,6 +664,13 @@ export namespace Chat {
       bind: (key: string) => Tools.bindCodex(chat.tools, key),
     } : undefined;
     const ask = { ...share, warm, nativeHarness: native && profile ? {...profile, computer: Tools.list(chat.tools, "main").some(t => t.name === "computer")} : undefined, liveSteering: !!viewForTurn, searches: SEARCHES, server, blocks, imgs, bill };
+    chat.turn = {
+      turn: crypto.randomUUID().slice(0, 13), at: Date.now(), model: chat.pick.model, effort: chat.pick.effort,
+      mode: native ? "native" : viewForTurn ? "unii" : "web", thread: viewForTurn?.session, folder: chat.folder,
+      asked: msgs.map((m) => m.id), shown: focus.flatMap((b) => [...b.text.matchAll(/"id":(\d+)/g)].map((m) => Number(m[1]))),
+      software: msgs.filter((m) => { const t = Memory.message(mem, m.id)?.text ?? ""; return t === GOAL_NO || relayed.test(t); }).map((m) => m.id),
+      from: mem.count,
+    };
     chat.model = chat.pick.model;
     chat.asked = true;
     chat.open = 0;
@@ -673,6 +684,10 @@ export namespace Chat {
     const end = await call.done;
     chat.call = null;
     Chat.unanswered(chat, null);
+    if (chat.turn) {
+      recordTurn(chat.mem.dir, { ...chat.turn, ms: Date.now() - chat.turn.at, to: chat.mem.count, end: halt.signal.aborted ? "stopped" : end.ok ? "finished" : "failed" });
+      chat.turn = undefined;
+    }
     Chat.live(chat, null, []);
     // A failed transport might have lost the ACK after executing an action.
     // T3 already recorded the messages. Leave recovery to the user.

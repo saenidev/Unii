@@ -10,6 +10,16 @@ export type Totals = { input: number; output: number; cached: number; write: num
 export type RecordUsage = Totals & {
   at: number; ms: number; vendor: string; model: string; service: Served; ok: boolean;
   inputBytes: number; outputBytes: number; sourceBytes?: number;
+  // the reply it served (TurnRecord), or the summary: its node, and its
+  // instructions by hash
+  turn?: string; node?: [number, number]; prompt?: string;
+};
+// What a reply was given and how it ended, by message ID, so a forgotten
+// memory can be explained. Kept beside the log, never in it or in a prompt.
+export type TurnRecord = {
+  turn: string; at: number; ms: number; model: string; effort: string; mode: "native" | "unii" | "web";
+  thread?: string; folder?: string; asked: number[]; software: number[]; shown: number[];
+  from: number; to: number; end: "finished" | "stopped" | "failed";
 };
 export const emptyTotals = (): Totals => ({ input: 0, output: 0, cached: 0, write: 0, samples: 0 });
 const amount = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0 ? Number(n) : 0;
@@ -40,13 +50,17 @@ export function apiTokens(pick: Pick, u: Usage): Totals {
   return {input:u.input, output:u.output, cached:u.read, write:u.write, samples:1, microUsd};
 }
 
-export function recordUsage(dir: string, row: RecordUsage) {
+export const recordUsage = (dir: string, row: RecordUsage) => record(dir, "usage", row);
+export const recordTurn = (dir: string, row: TurnRecord) => record(dir, "turns", row);
+
+// Best effort. A counter that can't be written never fails a turn.
+function record(dir: string, name: string, row: { at: number }) {
   try {
-    const folder = join(dir, "usage");
+    const folder = join(dir, name);
     fs.mkdirSync(folder, {recursive:true, mode:0o700});
     const file = join(folder, new Date(row.at).toISOString().slice(0,10) + ".jsonl");
     fs.appendFileSync(file, JSON.stringify(row) + "\n", { mode: 0o600 });
-  } catch { console.error("Unii could not update usage counters."); }
+  } catch { console.error("Unii could not update its " + name + " records."); }
 }
 
 type Group = Totals & { calls: number; failures: number; unmetered: number; ms: number; bytes: number; outputBytes: number };

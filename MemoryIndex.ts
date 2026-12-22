@@ -99,7 +99,7 @@ export function passages(text: string): { at: number; text: string }[] {
 }
 
 // Logged as the user, written by a client: handoffs, schedules, task wrappers.
-const relayed = /^\s*(?:<t3_code_instructions>|Context handoff|Delegated task node|\[T3 Code: |\[T3\] |\[Hermes\] )/;
+export const relayed = /^\s*(?:<t3_code_instructions>|Context handoff|Delegated task node|\[T3 Code: |\[T3\] |\[Hermes\] )/;
 
 function add(block: Block, msg: Message) {
   const { text, i, ...meta } = msg;

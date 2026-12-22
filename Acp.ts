@@ -311,6 +311,7 @@ export class Session {
       this.update({ sessionUpdate: "usage_update", used, size });
     };
     chat.tools.project = chat.project = projectKey(this.cwd);
+    chat.folder = path.basename(this.cwd);
     chat.tools.host = this.host;
     chat.tools.backgroundCommands = this.backgroundCommands;
     chat.tools.jobEvents = this.jobEvents;

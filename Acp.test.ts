@@ -505,3 +505,35 @@ test("a resumed session takes over from a dead connection and from its own faile
     expect(await next.handle("session/prompt", { sessionId:session.id, prompt:status })).toEqual({ stopReason:"end_turn" });
   } finally { await next.close(); }
 });
+
+test("each reply leaves a record of what it was shown and how it ended, outside the memory", async () => {
+  let fail = false;
+  AskAI.ask = (ask, on) => {
+    const [call, feed] = AskAI.tie(on, undefined, () => {}, () => {});
+    queueMicrotask(() => {
+      ask.meter?.({ at:Date.now(), ms:1, vendor:ask.vendor, model:ask.model, service:"chat", ok:!fail, inputBytes:1, outputBytes:1, input:5, output:1, cached:0, write:0, samples:1 });
+      if (!fail) feed.on({ $:"Entry", kind:"unii", text:"noted" });
+      feed.end({ ok:!fail, text:fail ? "down" : "noted", left:[] });
+    });
+    return call;
+  };
+  const session = await create();
+  const say = (text:string) => api.handle("session/prompt", { sessionId:session.id, prompt:[{type:"text",text}] });
+  await say("The zebra launch code word is quartz");
+  await say("What is the zebra launch code word?");
+  fail = true;
+  await say("Delegated task node zebra").catch(() => {});
+  const { dir } = session.open().mem;
+  const rows = (name:string) => fs.readdirSync(path.join(dir,name)).flatMap(f => fs.readFileSync(path.join(dir,name,f),"utf8").trim().split("\n").map(l => JSON.parse(l)));
+  const turns = rows("turns").filter(t => t.thread === session.id);
+  expect(turns.map(t => t.end)).toEqual(["finished","finished","failed"]);
+  expect(turns[1].shown).toContain(turns[0].asked[0]);
+  expect(turns[1]).toMatchObject({ model:session.pick.model, effort:session.pick.effort, mode:"unii", folder:path.basename(cwd), software:[] });
+  expect(Memory.message(session.open().mem, turns[1].from)!.text).toBe("noted");
+  expect(turns[2].software).toEqual(turns[2].asked);
+  expect(rows("usage").filter(u => u.turn === turns[1].turn)).toHaveLength(1);
+  // Ids only: no words of the conversation, and nothing new in the log itself.
+  expect(JSON.stringify(turns)).not.toContain("quartz");
+  expect(rows("main").every(r => !("turn" in r) && !("model" in r))).toBe(true);
+  session.detach();
+});

@@ -906,7 +906,9 @@ export namespace Memory {
   export function ask(mem: Memory, l: number, i: number, text: string, blocks: Block[]): Call {
     const bill = Memory.bill(mem, l, i, text);
     const service = Memory.served(mem, l, i);
-    return AskAI.ask({ ...mem.share(), ...Pick.ask(config.COMPACTOR), blocks, bill, patient: true, service,
+    const share = mem.share();
+    const prompt = Bun.hash(share.system ?? "").toString(36).slice(0, 6);
+    return AskAI.ask({ ...share, meter: (row) => share.meter?.({ ...row, node: [l, i], prompt }), ...Pick.ask(config.COMPACTOR), blocks, bill, patient: true, service,
       sourceBytes: Memory.bytes(text), yields: service === "import" ? mem.dir : undefined }, () => {});
   }
 
