@@ -9,7 +9,9 @@ import { validateNote } from "./Note.ts";
 
 export type Action = "pin" | "unpin" | "forget" | "restore" | "correct" | "supersede";
 export type Edit = { action: Action; id: number; text?: string; replacement?: number };
-export type Rule = { pinned?: true; hidden?: true; correction?: string; replacement?: number; updated: number };
+export type Rule = { pinned?: true; hidden?: true; correction?: string; replacement?: number; updated: number;
+  // where the summaries ended (day, byte) as the first edit in force was made
+  since?: [number, number] };
 type Stored = { version: 1; rules: Record<number, Rule> };
 type Part = { l: number; i: number };
 
@@ -86,7 +88,7 @@ export class MemoryRules {
     return part.l && this.affects(part) ? Log.halves(part).flatMap(p => this.expand(p)) : [part];
   }
 
-  edit(input: Edit, count: number) {
+  edit(input: Edit, count: number, end?: [number, number]) {
     const { action, id, replacement } = input;
     const valid = (i: unknown): i is number => Number.isSafeInteger(i) && Number(i) >= 0 && Number(i) < count;
     if (!valid(id)) throw Error("No such memory ID.");
@@ -114,6 +116,12 @@ export class MemoryRules {
         break;
       default: throw Error("Unsupported memory action.");
     }
+    // Pins change no text. Edits in force together share the earliest start,
+    // so whichever is restored last still covers them all.
+    if (rule && (rule.hidden || rule.correction || rule.replacement !== undefined)) {
+      const first = [...this.rules.values()].find(r => r.since)?.since;
+      rule.since = prior?.since ?? first ?? (end && [...end]);
+    } else if (rule) delete rule.since;
     const next = new Map(this.rules);
     if (rule) next.set(id, rule); else next.delete(id);
     const data: Stored = { version: 1, rules: Object.fromEntries(next) };

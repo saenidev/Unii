@@ -91,3 +91,41 @@ test("a chat without tools is summarized as before", async () => {
   expect(asked.at(-1)).toContain("merge lines 0+4 and 4+4");
   Memory.stop(mem);
 });
+
+test("a restore writes again only the summaries made while its message was hidden", async () => {
+  const { mem } = chat("restore");
+  const asked: string[] = [];
+  AskAI.ask = ((ask: { blocks: { text: string }[] }) => {
+    const text = ask.blocks.at(-1)!.text;
+    asked.push(text);
+    const facts = [...new Set(text.match(/fact\d+/g) ?? [])].join(" ");
+    return { done: Promise.resolve({ ok: true, text: facts + (text.includes("Memory changed") ? " BLIND" : "") }), stop() {} };
+  }) as unknown as typeof AskAI.ask;
+  const say = (n: number) => ({ kind: "user" as const, text: "fact" + n + " " + "w".repeat(600) });
+  const mended = async () => { await Bun.sleep(30); await settled(mem); };
+  Memory.push(mem, [0, 1, 2, 3].map(say));
+  await settled(mem);
+  const before = line(mem, 2, 0);
+  await Memory.manage(mem, { action: "forget", id: 1 });
+  Memory.push(mem, [4, 5, 6, 7].map(say));
+  await settled(mem);
+  await Memory.manage(mem, { action: "forget", id: 6 });
+  asked.length = 0;
+  // The block of eight still holds another hidden message.
+  await Memory.manage(mem, { action: "restore", id: 1 });
+  await mended();
+  expect(asked).toHaveLength(0);
+  await Memory.manage(mem, { action: "restore", id: 6 });
+  await mended();
+  // 0+4 is older than the edits. Of the rest over #6, only 0+8 was written blind.
+  expect(line(mem, 2, 0)).toBe(before);
+  expect(line(mem, 3, 0)).toContain("fact1");
+  expect(line(mem, 3, 0)).toContain("fact6");
+  expect(line(mem, 3, 0)).not.toContain("BLIND");
+  expect(asked.length).toBeLessThanOrEqual(3);
+  expect(mem.ready.flat().filter(q => (q as unknown as number[])?.length)).toHaveLength(0);
+  Memory.stop(mem);
+  const again = Memory.load(mem.dir, () => ({}) as never);
+  expect(line(again, 3, 0)).toBe(line(mem, 3, 0));
+  Memory.stop(again);
+});

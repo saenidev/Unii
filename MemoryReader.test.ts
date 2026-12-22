@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { RE2JS } from "re2js";
 import { AccountReader } from "./MemoryReader.ts";
+import { stem } from "./MemoryIndex.ts";
 import { Log, SLOT, DAY } from "./MemoryLog.ts";
 
 const root = process.env.UNII_DIR = fs.mkdtempSync(join(tmpdir(), "unii-scan-"));
@@ -213,4 +214,11 @@ test("Korean and Japanese match by word, never by a shared letter", () => {
   expect(ids("データベース")).toEqual([4]);
   expect(ids("がき")).toEqual([]);
   expect(ids("cafe")).toEqual([7]);
+});
+
+test("the forms of an English word match, and look-alikes don't", () => {
+  const same = "save saved saves saving|code coded coding codes|move moved moving|make making makes|name named naming|size sized sizes|type typed typing|add added adding adds|try tried tries trying|plan planned planning|stop stopped|write writing writes|close closed closing|cache cached caching|study studied studies|visit visited|release released releasing|change changed changing|store stored storing|open opened opening|call called calling|fix fixed fixes fixing";
+  for (const group of same.split("|")) expect(new Set(group.split(" ").map(stem)).size, group).toBe(1);
+  const apart = "car care|win wine|plan plane|note not|site sit|hope hop|rate rat|need nee|speed spe|red reed|bed bee|sing sin|string str";
+  for (const pair of apart.split("|")) expect(new Set(pair.split(" ").map(stem)).size, pair).toBe(2);
 });

@@ -71,7 +71,11 @@ export class TurnView {
         const a = stack[stack.length - 2], b = stack[stack.length - 1];
         if (a.part.l !== b.part.l || a.part.i % 2 || a.part.i + 1 !== b.part.i) break;
         if (this.mem.rules.affects(a.part) || this.mem.rules.affects(b.part)) break;
-        const parent = this.line({ l: a.part.l + 1, i: a.part.i / 2 });
+        const up = { l: a.part.l + 1, i: a.part.i / 2 };
+        // The compactor may be behind. Keep what these say until their summary
+        // exists, unless that would take twice the room.
+        if (bytes <= 2 * this.mem.view.high && Memory.node(this.mem, up) === null) break;
+        const parent = this.line(up);
         bytes += Memory.bytes(parent.text) - Memory.bytes(a.text) - Memory.bytes(b.text);
         stack.splice(-2, 2, parent);
       }

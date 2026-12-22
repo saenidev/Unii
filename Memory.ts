@@ -427,9 +427,46 @@ export namespace Memory {
   }
 
   export async function manage(mem: Memory, input: Edit) {
-    const result = mem.rules.edit(input, mem.count);
+    const since = mem.rules.get(input.id)?.since;
+    const result = mem.rules.edit(input, mem.count, mem.ends.tree);
     await Disk.wrote(mem.dir + "/memory-rules.json");
+    if (input.action === "restore" && since !== undefined) {
+      Memory.mend(mem, input.id, since).catch((err) => console.error("compactor: after a restore: " + (err?.message ?? err)));
+    }
     return result;
+  }
+
+  // the summaries over a message restored that were written while it was
+  // edited (past `since` in the tree's log), which could not read it: each
+  // written again, lowest first, its old line kept till then. One over
+  // another edit waits for that one's restore
+  export async function mend(mem: Memory, id: number, since: End): Promise<void> {
+    const parts: Part[] = [];
+    for (let l = 1; ; l++) {
+      const part = { l, i: Math.floor(id / 2 ** l) };
+      const slot = Memory.slot(part.l, part.i);
+      const text = Memory.read(mem, "tree", slot)?.text;
+      if (text === undefined || mem.rules.affects(part)) {
+        break;
+      }
+      // kept, or a half written again would ask for it anew (Memory.store)
+      mem.nodes.set(slot, text);
+      const at = Memory.pread(Memory.fd(mem, mem.dir + "/tree.index"), slot * SLOT, SLOT);
+      const day = at.readUInt32LE(8);
+      if (day > since[0] || (day === since[0] && at.readDoubleLE(0) >= since[1])) {
+        parts.push(part);
+      }
+    }
+    for (const { l, i } of parts) {
+      while (!mem.done && (mem.busy.has(Memory.slot(l, i)) || mem.ready[1].some((queue) => queue?.length))) {
+        await Bun.sleep(250);
+      }
+      const text = mem.done || mem.rules.affects({ l, i }) ? null : Memory.input(mem, l, i);
+      if (text === null) {
+        return;
+      }
+      await Memory.build(mem, l, i, text, null);
+    }
   }
 
   // the pages logged; those `more` stay open, past the count, till one

@@ -39,15 +39,19 @@ const unspaced = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scrip
 export function stem(w: string) {
   if (w.length < 4 || !/^[a-z]+$/.test(w)) return w;
   let s = w;
-  if (s.endsWith("ies") && s.length > 4) s = s.slice(0, -3) + "y";
-  else if (/(?:ss|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
+  if (/ie[sd]$/.test(s) && s.length > 4) s = s.slice(0, -3) + "y";
+  else if (/(?:ss|x|zz|ch|sh)es$/.test(s)) s = s.slice(0, -2);
   else if (s.endsWith("s") && !/(?:ss|us|is)$/.test(s)) s = s.slice(0, -1);
-  const cut = s.length > 5 && s.endsWith("ing") ? 3 : s.length > 4 && s.endsWith("ed") ? 2 : 0;
+  const cut = s.length > 5 && s.endsWith("ing") ? 3 : s.length > 4 && /[^e]ed$/.test(s) ? 2 : 0;
   if (cut && /[aeiouy]/.test(s.slice(0, -cut))) {
     s = s.slice(0, -cut);
-    if (/([^aeiouls])\1$/.test(s)) s = s.slice(0, -1);
+    // planned is plan, but add keeps both. saved is save: sav would have
+    // doubled its v.
+    if (s.length > 3 && /([^aeiouls])\1$/.test(s)) s = s.slice(0, -1);
+    else if (/^[^aeiouy]+[aeiouy][^aeiouywx]$/.test(s)) s += "e";
   }
-  if (s.length > 4 && s.endsWith("e")) s = s.slice(0, -1);
+  // release and releas(ed) meet without the e. plane keeps it, or it is plan.
+  if (s.length > 4 && s.endsWith("e") && !/^[^aeiouy]+[aeiouy][^aeiouy]e$/.test(s)) s = s.slice(0, -1);
   if (s.length > 3 && s.endsWith("y")) s = s.slice(0, -1) + "i";
   return s;
 }
