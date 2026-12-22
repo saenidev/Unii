@@ -121,6 +121,26 @@ test("Claude fails closed on isolation, permission mode, speed, API and transpor
   await expect(nativeClaude.run({ ...turn, speed: "fast" })).rejects.toThrow("speed");
 });
 
+test("Claude explains hub limits without echoing credentials or replaying a failed turn", async () => {
+  for (const [detail, cause] of [
+    ["503 auth_unavailable quota cooldown (1), unauthorized (1) rate_limit_error", "rate limited and another credential"],
+    ["rate_limit", "usage limit"], ["authentication_error", "authentication failed"],
+    ["auth_unavailable", "no available Claude credential"],
+  ]) {
+    for (const early of [true, false]) {
+      const raw = detail + " private-token";
+      const { turn, events, sent } = fixture(init,
+        ...(early ? [{ type: "assistant", error: "unknown", message: { content: [{type:"text", text:raw}] } }] : []),
+        { ...result, is_error: true, result: early ? "" : raw });
+      const failure = await nativeClaude.run(turn).catch((error: Error) => error.message);
+      expect(failure).toContain(cause);
+      expect(failure).toContain("Astra");
+      expect(JSON.stringify([failure, events])).not.toContain("private-token");
+      expect(sent).toHaveLength(2);
+    }
+  }
+});
+
 test("Claude withholds the prompt on setup failure and declines unsupported permission requests", async () => {
   const cold = fixture();
   cold.turn.lines = (async function* () {

@@ -32,6 +32,21 @@ async function permission(turn: NativeTurn, { request_id, request }: any) {
 
 const count = (n: number) => Number.isSafeInteger(n) && n > 0 ? n : 0;
 
+// Error frames can contain hub credentials and excerpts from the prompt.
+// Return only known categories, never the upstream message.
+function claudeFailure(detail: string) {
+  const limited = /quota cooldown|rate[_ -]?limit|usage limit|insufficient_quota|\b429\b/i.test(detail);
+  const unauthorized = /unauthorized|authentication_error|invalid.api.key|\b401\b/i.test(detail);
+  if (limited || unauthorized || /auth_unavailable/i.test(detail)) {
+    const cause = limited && unauthorized ? "Claude is rate limited and another credential was rejected."
+      : limited ? "Claude reached a usage limit."
+      : unauthorized ? "Claude authentication failed." : "The hub has no available Claude credential.";
+    return Error("Claude Code failed. " + cause +
+      " Select Astra in this thread and send a message to review the last result before resuming.");
+  }
+  return Error("Claude Code failed. Check the local Claude hub and model availability.");
+}
+
 export const nativeClaude: NativeDriver = {
   command({ model, effort, speed }) {
     if (speed !== "slow" && speed !== "fast") throw Error("Unsupported Claude Code speed.");
@@ -63,6 +78,7 @@ export const nativeClaude: NativeDriver = {
     } });
     let pending = "", answer = "", used = 0, output = 0;
     let active = false;
+    let providerError = "";
     const failure = Promise.withResolvers<never>();
     const pump = () => {
       if (!active || signal.aborted || pending || !inbox.pending.length) return;
@@ -126,6 +142,8 @@ export const nativeClaude: NativeDriver = {
           }
           continue;
         }
+        if (m.type === "assistant" && m.error)
+          providerError = JSON.stringify([m.error, m.message?.content]);
         if ((m.type === "assistant" || m.type === "user") && !m.error && Array.isArray(m.message?.content)) {
           for (const b of m.message.content) {
             if (m.type === "assistant" && b.type === "text" && b.text) {
@@ -149,7 +167,7 @@ export const nativeClaude: NativeDriver = {
         const size = count(m.modelUsage?.[turn.model]?.contextWindow);
         if (size && used) on({ $: "Context", used: used + output, size });
         if (m.is_error || m.subtype !== "success")
-          throw Error("Claude Code failed. Check the local Claude hub and model availability.");
+          throw claudeFailure(providerError + " " + JSON.stringify([m.result, m.errors, m.error]));
         if (m.stop_reason && m.stop_reason !== "end_turn")
           throw Error("Claude Code stopped early (" + m.stop_reason + ").");
         if (turn.speed === "fast" && u?.speed !== "fast") throw Error("Claude Code did not report fast speed.");
