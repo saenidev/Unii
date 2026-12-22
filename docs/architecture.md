@@ -15,12 +15,21 @@ Only T3 Code supports simultaneous prompts. Threads still share account history 
 The [server](../Server.ts) combines a chronological view with selected excerpts. These serve different purposes.
 
 1. **Chronological view.** [UniiChat’s memory tree](../Memory.ts) represents recent messages in detail and older ranges as summaries. The assistant can follow a branch with `zoom` even if the prompt shares no keywords with the original discussion.
-2. **Automatic keyword matching.** [MemoryFocus](../MemoryFocus.ts) takes up to ten distinct terms from the prompt after filtering. [MemoryReader](../MemoryReader.ts) scores matches using words, phrases and signals such as a shared project or thread. This step uses text matching and requires no embeddings.
+2. **Automatic keyword matching.** [MemoryFocus](../MemoryFocus.ts) searches with the prompt's distinctive words. [MemoryIndex](../MemoryIndex.ts) ranks passages of about 400 characters with BM25, so rare words count for more and a long message can't win on length. [MemoryReader](../MemoryReader.ts) adds signals such as a shared project or thread. This step uses text matching and requires no embeddings.
 3. **Selected excerpts.** Up to five priority entries, such as pinned decisions and corrections, get space first. Keyword matches can fill the remaining slots, up to seven entries in total. Each includes its original ID. If nothing qualifies, the server omits this block.
 
 For example, asking about “exports” can surface a UTC decision from another session. Asking “Why did we do that?” may provide few useful search terms. The chronological view still gives the assistant a way to follow the discussion.
 
 Project matches affect ranking. Other projects on the account can still contribute excerpts. Use separate accounts when people or projects need separate access.
+
+## What the summarizer reads
+
+Most of a coding account's log is tool calls and their output. A model call
+for each one, and for each pair, cost more than the chat itself. Now they are
+cut short in place, keeping the start and end, and a line starting `[steps]`
+stands for up to four of them. The user's words and the replies beside them
+stay as written. Then one call reads eight messages together and records what
+was done and how it went. The originals are always a `zoom` away.
 
 ## What a mode switch preserves
 

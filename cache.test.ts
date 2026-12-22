@@ -158,6 +158,11 @@ function reply(body: any, task: string, line: string): Response {
 // node (l,i) a task asks for
 function task_node(task: string): [number, number] {
   const leaf = /compress message (\d+)/.exec(task);
+  const span = /compress messages (\d+) to (\d+)/.exec(task);
+  if (span) {
+    const n = Number(span[2]) - Number(span[1]) + 1;
+    return [Math.log2(n), Number(span[1]) / n];
+  }
   const pair = /merge lines (\d+)\+(\d+)/.exec(task)!;
   return leaf ? [0, Number(leaf[1])] : [Math.log2(Number(pair[2])) + 1, Number(pair[1]) / Number(pair[2]) / 2];
 }
@@ -249,9 +254,19 @@ function share(use: Use): number {
 // Tests
 // =====
 
-test("turns and compactions read >= 95% from the cache", async () => {
+// what calls cost in uncached input: a read is a tenth of it, a write 1.25
+function cost(use: Use): number {
+  return use.read * 0.1 + use.write * 1.25 + use.input;
+}
+
+test("turns read >= 95% from the cache, and summaries cost under half of what turns do", async () => {
   const uses = await replay(synthetic(3000));
   console.log(Object.entries(uses).map(([k, u]) => k + ": " + u.n + " requests, " + (100 * share(u)).toFixed(1) + "% read").join("; "));
   expect(share(uses.turn)).toBeGreaterThanOrEqual(0.95);
-  expect(share(uses.compaction)).toBeGreaterThanOrEqual(0.95);
+  // Tool steps share a call, so summaries are fewer and spread out: each
+  // reads a little less from the cache, and together they cost far less.
+  // A call for every step took 3831, read 96% and cost 0.88 of the turns.
+  expect(share(uses.compaction)).toBeGreaterThanOrEqual(0.9);
+  expect(uses.compaction.n).toBeLessThan(2000);
+  expect(cost(uses.compaction)).toBeLessThan(cost(uses.turn) / 2);
 }, 600e3);

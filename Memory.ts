@@ -6,8 +6,9 @@
 //
 // Over the messages grows a binary tree: node (0,i) is message i
 // (or the line it was logged with) in at most NODE bytes, node (l,i)
-// merges (l-1,2i) and (l-1,2i+1). A source that fits is its node; else a
-// compaction writes it: a call like a turn, on the config's COMPACTOR,
+// merges (l-1,2i) and (l-1,2i+1). A source that fits is its node; tool
+// calls and their output are cut short in place up to level GROUP
+// (`plain`, `input`); else a compaction writes it: a call like a turn, on the config's COMPACTOR,
 // with the same system prompt (`share`, Server.ts), no tools, and its
 // own view (`seen`) up to the node's `ctx`; a line too long is asked
 // anew (build). The call asks till it is answered (AskAI patient: an
@@ -167,6 +168,14 @@ const SCALE = "-".repeat(NODE);
 
 const WAIT = "(not summarized yet: zoom it)";
 
+// Most of a log is tool calls and their output. A call for each and for each
+// pair cost more than the chat did. So these are cut short in place up to
+// level GROUP, where one call reads all its 2 ** GROUP messages at once.
+// STEPS starts a line over tool steps alone, of at most STEP bytes
+const STEPS = "[steps] ";
+const STEP  = 200;
+const GROUP = 3;
+
 const IMAGES = "/docs/images/";
 
 const AGENTS = "/docs/agent/";
@@ -184,6 +193,15 @@ ${NODE} bytes (about 70 words), the length of this ruler:
 ${SCALE}
 <chat> may hold their messages, {id} to {end}, in more detail: take details
 of them from there too.
+<input>
+`;
+
+// at level GROUP, where tools ran
+const SPAN = `Compaction: compress messages {id} to {end} into one line of at most
+${NODE} bytes (about 70 words), the length of this ruler:
+${SCALE}
+Tool calls and output are cut short in <input>, at " … ". Say what was done
+and how it went, not each step.
 <input>
 `;
 
@@ -618,15 +636,81 @@ export namespace Memory {
         if (mem.done || Memory.running(mem, side) >= JOBS) {
           break;
         }
-        const text = mem.busy.has(Memory.slot(l, i)) ? null : Memory.source(mem, l, i);
-        if (text !== null && Memory.bytes(text) <= NODE) {
-          free.push({ l, i, text });
+        const text = mem.busy.has(Memory.slot(l, i)) ? null : Memory.input(mem, l, i);
+        const line = text === null ? null : Memory.plain(mem, l, i, text);
+        if (line !== null) {
+          free.push({ l, i, text: line });
         } else if (text !== null) {
           Memory.job(mem, l, i, text);
         }
       }
     }
     return free;
+  }
+
+  // node (l,i)'s line where no model is needed; null: a compaction's to
+  // write. Below level GROUP tool steps are cut short: beside them the
+  // other half keeps every word it has, and they take what room is left
+  export function plain(mem: Memory, l: number, i: number, text: string): string | null {
+    const halves = Memory.halves({ l, i });
+    const [a, b] = l < GROUP ? halves.map((half) => Memory.steps(mem, half)) : [];
+    if (l > 0 && (a || b)) {
+      const [x, y] = halves.map((half) => Memory.flat(Memory.node(mem, half)!));
+      const bare = (line: string) => line.startsWith(STEPS) ? line.slice(STEPS.length) : line;
+      if (a && b) {
+        // One thread's tag says it for both.
+        const tag = / \[T3 [0-9a-f]{8}\]/.exec(x)?.[0];
+        const rest = tag === undefined ? y : y.replaceAll(tag, "");
+        const room = (STEP - STEPS.length - 3) >> 1;
+        return STEPS + Memory.digest(bare(x), room) + " | " + Memory.digest(bare(rest), room);
+      }
+      const words = a ? y : x;
+      const room = Math.min(STEP, NODE - Memory.bytes(words) - 1);
+      const rest = room < STEP / 4 ? "" : Memory.digest(a ? x : y, room);
+      return (a ? [rest, words] : [words, rest]).filter((line) => line !== "").join(" ");
+    }
+    if (Memory.bytes(text) <= NODE) {
+      return text;
+    }
+    return l === 0 && Memory.steps(mem, { l, i }) ? Memory.digest(Memory.flat(text), NODE) : null;
+  }
+
+  // what node (l,i)'s line is made from: at level GROUP, if tools ran, its
+  // messages, each with room for how it went; else its halves' lines
+  export function input(mem: Memory, l: number, i: number): string | null {
+    const text = Memory.source(mem, l, i);
+    if (text === null || l !== GROUP) {
+      return text;
+    }
+    const [a] = Memory.span({ l, i });
+    const parts = Array.from({ length: 2 ** l }, (_, k): Part => ({ l: 0, i: a + k }));
+    if (!parts.some((part) => Memory.steps(mem, part))) {
+      return text;
+    }
+    return parts.map((part) => Memory.steps(mem, part)
+      ? Memory.digest(Memory.flat(Memory.source(mem, 0, part.i)!), STEP * 3)
+      : Memory.flat(Memory.node(mem, part) ?? "")).join("\n");
+  }
+
+  // whether a node holds tool calls and output alone
+  export function steps(mem: Memory, part: Part): boolean {
+    if (part.l > 0) {
+      return Memory.node(mem, part)?.startsWith(STEPS) === true;
+    }
+    const root = Memory.message(mem, part.i);
+    return (root?.kind === "tool" || root?.kind === "echo") && !root.images?.length;
+  }
+
+  // a text's start and end in at most `limit` bytes: a command says what it
+  // does first, and output ends with how it went
+  export function digest(text: string, limit: number): string {
+    const data = Buffer.from(text, "utf8");
+    if (data.length <= limit) {
+      return text;
+    }
+    const tail = Math.floor((limit - 5) / 3);
+    const clean = (part: Buffer) => part.toString("utf8").replace(/^\uFFFD+|\uFFFD+$/g, "").trim();
+    return clean(data.subarray(0, limit - 5 - tail)) + " … " + clean(data.subarray(data.length - tail));
   }
 
   // an import held by its user, at once: its calls out cut; their nodes
@@ -692,7 +776,7 @@ export namespace Memory {
   // as their calls end there: `far` makes the call of an id, paid here
   export function take(mem: Memory, given: Given[], far: (id: string, bill?: Bill) => Call): void {
     for (const [l, i, id] of given) {
-      const text = Memory.source(mem, l, i)!;
+      const text = Memory.input(mem, l, i)!;
       Memory.job(mem, l, i, text, far(id, Memory.bill(mem, l, i, text)));
     }
   }
@@ -705,7 +789,7 @@ export namespace Memory {
   // line (a refusal: its input's doing): its source clipped; a try cut
   // (a pause, a stop) or refused by its payer throws, unless a line came
   export async function build(mem: Memory, l: number, i: number, text: string, call: Call | null): Promise<void> {
-    const task = { text: Memory.task(l, i) + text + "\n</input>", mark: false };
+    const task = { text: Memory.task(l, i, text) + text + "\n</input>", mark: false };
     const upto = Math.min(Memory.ctx(l, i), Memory.first(mem, 0, Memory.side(mem, l, i)));
     const blocks = [...Memory.view(mem, upto, mem.seen.parts), task];
     const lines: string[] = [];
@@ -772,12 +856,14 @@ export namespace Memory {
     return call.done.finally(() => mem.calls.delete(call));
   }
 
-  // node (l,i)'s task, but its input
-  export function task(l: number, i: number): string {
+  // node (l,i)'s task, but its input: a message, two lines, or at level
+  // GROUP all its messages (`input`)
+  export function task(l: number, i: number, text = ""): string {
     const [a, z] = Memory.span({ l, i });
     const n = 2 ** l / 2;
     const fill: Array<[string, string]> = [["{a}", a + "+" + n], ["{b}", a + n + "+" + n], ["{id}", String(a)], ["{end}", String(z)]];
-    return fill.reduce((t, [k, v]) => t.replace(k, v), l === 0 ? LEAF : MERGE);
+    const whole = l === GROUP && text.split("\n").length === 2 ** GROUP;
+    return fill.reduce((t, [k, v]) => t.replace(k, v), l === 0 ? LEAF : whole ? SPAN : MERGE);
   }
 
   // a text's first NODE bytes

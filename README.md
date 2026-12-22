@@ -72,7 +72,7 @@ I added concurrent T3 sessions, project-aware recall, and recovery for interrupt
 
 ## How memory works
 
-Unii stores original messages in an account log. A background model summarizes each message, then merges neighboring summaries in pairs. The chronological view uses up to **128 KB** with more space for recent messages. Older conversations can fit into a few lines.
+Unii stores original messages in an account log. A background model summarizes long messages, then merges neighboring summaries in pairs. Tool calls and their output are summarized eight messages at a time, with the originals kept. The chronological view uses up to **128 KB** with more space for recent messages. Older conversations can fit into a few lines.
 
 ![Eight messages form a binary tree. The highlighted path follows messages 0–7, then 4–7, then 4–5 to the original message 5, “Keep exports in UTC.”](docs/zoom.svg)
 
