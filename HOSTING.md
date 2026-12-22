@@ -164,8 +164,10 @@ persistent index is needed.
    loopback. Review the allowed account and resource limits in the unit.
 3. Sign in to Codex on the host for the example subscription profile.
    Set `UNII_COMPACTOR` to a model available on the host. The sample unit
-   uses Sol for up to two summaries at once. For Claude, see the
-   [Mac client requirements](T3.md#build-and-install-the-mac-client).
+   uses Sol for up to two summaries at once. To summarize with Claude, run
+   the Claude proxy on the host too, with its `~/.cli-proxy-api/hub-keys.env`,
+   and set `UNII_COMPACTOR=claude-api:opus-5.6:low:slow`. Claude chat turns
+   still need the [Mac client](T3.md#build-and-install-the-mac-client).
 4. Run `systemctl --user daemon-reload` and
    `systemctl --user enable --now uniichat.service`. Check with
    `systemctl --user status uniichat.service`. Enable lingering if the

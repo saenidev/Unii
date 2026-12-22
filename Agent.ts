@@ -157,9 +157,12 @@ export namespace Agent {
       end.text = "stopped";
       run.abort.abort();
     };
+    // A summary has no tools to approve, so the host's own Claude proxy may
+    // write it. Every other Claude call waits for the Mac.
+    const summary = ask.vendor === "claude-api" && (ask.service === "compactor" || ask.service === "import");
     const done = (async () => {
       try {
-        if (ask.nativeHarness && (!ask.clientModel || !ask.liveSteering || ask.bill))
+        if (ask.nativeHarness &&(!ask.clientModel || !ask.liveSteering || ask.bill))
           throw Error("Native harness needs a primary, self-hosted T3 prompt.");
         if (ask.clientModel && (ask.nativeHarness || macModel(ask.vendor))) {
           const remote = await ask.clientModel(ask, event => {
@@ -177,7 +180,7 @@ export namespace Agent {
           if (typeof remote !== "string") addTokens(run.totals, remote.usage);
           end.text = typeof remote === "string" ? remote : remote.text;
           end.ok = true;
-        } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && macModel(ask.vendor)) {
+        } else if (process.env.UNII_REQUIRE_CLIENT_MODELS === "1" && macModel(ask.vendor) && !summary) {
           throw Error("This model needs the Mac T3 client. Choose GPT-6.3 Astra or GPT-6.2 Sol on the VPS.");
         } else if (ask.vendor === "codex" || ask.vendor === "opencode-go" || ask.vendor === "antigravity") {
           end.text = await subscription(ask, on, run.abort.signal, usage => addTokens(run.totals, usage), inbox);
