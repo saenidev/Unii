@@ -38,7 +38,7 @@ function modelName(model: { title?: string; label: string }) {
 }
 
 // Pi is a session-local command route. Never save it as the account model.
-const builder = { label: "pi-builder", title: "Pi Builder · Opus 5.5", efforts: ["medium"] };
+const builder = { label: "pi-builder", title: "Pi Builder · Opus 5.6", efforts: ["medium"] };
 const menu = (enabled: boolean) => [...catalog.map(([, m]) => m), ...(enabled ? [builder] : [])];
 
 export function options(pick: Pick, session?: Session) {

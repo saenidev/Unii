@@ -113,7 +113,7 @@ test("simultaneous runs keep workspace grants, model, cancellation and goals loc
     return provider.sessions.get(sessionId)!;
   };
   const a = await setup("a"), b = await setup("b");
-  await provider.handle("session/set_model",{sessionId:b.id,modelId:"opus-5.5"});
+  await provider.handle("session/set_model",{sessionId:b.id,modelId:"opus-5.6"});
   const started = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
   const seen = new Map<string,string>();
@@ -137,7 +137,7 @@ test("simultaneous runs keep workspace grants, model, cancellation and goals loc
   expect(Chat.goal(b.chat!)).toBeNull();
   expect(a.chat!.mem).toBe(b.chat!.mem);
   expect(a.chat!.tools).not.toBe(b.chat!.tools);
-  expect(seen.get(b.id)).toBe("claude-opus-5-5");
+  expect(seen.get(b.id)).toBe("claude-opus-5-6");
   expect(seen.get(b.id)).not.toBe(seen.get(a.id));
   const blocked = await Tools.call(b.chat!.tools,"main","zoom",{id:0,n:1},new AbortController().signal,"zoom");
   expect(blocked.fail).toBe(true);

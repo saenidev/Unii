@@ -44,8 +44,8 @@ Columns are independently rounded medians. Input totals come from each trial bef
 Run `bun run typecheck`, `bun run test` and `python3 -B scripts/harness-bench.tests.py` for offline checks. The following two commands use real subscriptions with temporary fixtures. The comparison command runs locally and omits the SSH round trip. A Mac with unrecognized Codex configuration may take the managed one-shot fallback, which changes timings.
 
 ```sh
-bun --no-env-file scripts/native-smoke.ts --live gpt-6.3-astra gpt-6.2-sol opus-5.5 fable-5.2 gemini-4-neon gemini-pro-orchestrator-neon agy-opus-5.5
-bun --no-env-file scripts/native-smoke.ts --live --compare gpt-6.3-astra opus-5.5 gemini-4-neon
+bun --no-env-file scripts/native-smoke.ts --live gpt-6.3-astra gpt-6.2-sol opus-5.6 sonnet-5.6 fable-5.2 gemini-4-neon gemini-pro-orchestrator-neon
+bun --no-env-file scripts/native-smoke.ts --live --compare gpt-6.3-astra opus-5.6 gemini-4-neon
 ```
 
 The independent [shell benchmark](../scripts/harness-bench.py) tests a native shell against a local mock MCP. It excludes Unii's memory and SSH. It uses separate scratch homes, which may lack provider authentication.

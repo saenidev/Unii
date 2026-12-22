@@ -19,7 +19,8 @@ export async function configureClaude(file = join(homedir(), ".cli-proxy-api/hub
   if (key) {
     // Verified local catalog defaults keep the meter available during a
     // transient catalog outage. Refresh without delaying relay startup.
-    Anthropic.limits.set("claude-opus-5-5", 1_000_000);
+    Anthropic.limits.set("claude-opus-5-6", 1_000_000);
+    Anthropic.limits.set("claude-sonnet-5-6", 1_000_000);
     Anthropic.limits.set("claude-fable-5-2", 1_000_000);
     void refreshLimits(key);
   }

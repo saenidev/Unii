@@ -751,9 +751,9 @@ function row_cells(line) {
 }
 
 // Pick.ts
-var OPUS = { label: "opus-5.5", id: "claude-opus-5-5", speeds: ["slow", "fast"], title: "Claude Opus 5.5" };
+var OPUS = { label: "opus-5.6", id: "claude-opus-5-6", speeds: ["slow"], title: "Claude Opus 5.6" };
 var FABLE = { label: "fable-5.2", id: "claude-fable-5-2", speeds: ["slow"], title: "Claude Fable 5.2" };
-var SONNET = { label: "sonnet-5.5", id: "claude-sonnet-5-5", speeds: ["slow"] };
+var SONNET = { label: "sonnet-5.6", id: "claude-sonnet-5-6", speeds: ["slow"], title: "Claude Sonnet 5.6" };
 var HAIKU = { label: "haiku-5.5", id: "claude-haiku-5-5", speeds: ["slow"] };
 var OPENAI = [
   { label: "gpt-6-luna", id: "gpt-6-luna", speeds: ["slow", "fast"] },
@@ -774,8 +774,7 @@ var MODELS = {
   antigravity: [
     { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
     { label: "gemini-helium", id: "gemini-helium", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini Helium" },
-    { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" },
-    { label: "agy-opus-5.5", id: OPUS.id, speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Opus 5.5" }
+    { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" }
   ]
 };
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -858,8 +857,8 @@ var Pick;
 // Price.ts
 var SEARCH = 0.01;
 var RATES = {
-  "claude-opus-5-5": { input: 4, write: 5, read: 0.2, output: 20 },
-  "claude-sonnet-5-5": { input: 2, write: 2.5, read: 0.1, output: 10 },
+  "claude-opus-5-6": { input: 4, write: 5, read: 0.2, output: 20 },
+  "claude-sonnet-5-6": { input: 2, write: 2.5, read: 0.1, output: 10 },
   "claude-haiku-5-5": { input: 0.1, write: 0.125, read: 0.01, output: 0.5 },
   "gpt-6-astra": { input: 10, write: 12.5, read: 1, output: 50 },
   "gpt-6.1-sol": { input: 2, write: 2, read: 0.1, output: 10 },

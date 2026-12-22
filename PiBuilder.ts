@@ -31,7 +31,7 @@ export async function piBuilder(cwd: string, task: string, signal: AbortSignal,
       "--mode", "rpc", "--offline", "--agent-dir", dir, "--no-session", "--no-approve",
       "--no-context-files", "--no-extensions", "--no-skills", "--no-themes", "--no-mcp",
       "--no-prompt-templates", "--extension", extension, "--provider", "local-claude",
-      "--model", "claude-opus-5-5", "--thinking", "medium",
+      "--model", "claude-opus-5-6", "--thinking", "medium",
     ], { cwd, detached: true, env: { HOME: home, PATH: "/opt/homebrew/bin:" + process.env.PATH,
       LANG: process.env.LANG, TMPDIR: tmpdir(), SHELL: process.env.SHELL, USER: process.env.USER } });
     const stop = () => {
@@ -59,9 +59,9 @@ export async function piBuilder(cwd: string, task: string, signal: AbortSignal,
             send({type:"get_state"});
           } else if (e.command === "get_state" && !started) {
             const {model, messageCount, thinkingLevel} = e.data;
-            if (messageCount !== 0 || model?.provider !== "local-claude" || model.id !== "claude-opus-5-5" ||
+            if (messageCount !== 0 || model?.provider !== "local-claude" || model.id !== "claude-opus-5-6" ||
               model.baseUrl !== "http://127.0.0.1:8317" || thinkingLevel !== "medium")
-              throw Error("Expected fresh local Opus 5.5 Medium.");
+              throw Error("Expected fresh local Opus 5.6 Medium.");
             started = true;
             send({type:"prompt", message:"Build and verify only this task. Do not access memory or other chats. Report changes and tests briefly.\n\n" + task});
           } else if (e.command === "prompt" && e.data?.disposition === "handled") throw Error("Pi did not start.");

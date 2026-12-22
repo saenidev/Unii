@@ -56,7 +56,7 @@ export function inventory(ask: Ask) {
 export async function claudeCode(ask: Ask, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!KEYS.anthropic) throw Error("Unii Claude hub unavailable.");
-  if (!["claude-opus-5-5","claude-fable-5-2"].includes(ask.model)) throw Error("Unsupported Claude model.");
+  if (!["claude-opus-5-6","claude-sonnet-5-6","claude-fable-5-2"].includes(ask.model)) throw Error("Unsupported Claude model.");
   const {tools,names,text} = inventory(ask);
   const content = [
     {type:"text", text},

@@ -5,7 +5,7 @@ import * as path from "node:path";
 const root = (process.env.UNII_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "native-workers-")));
 process.env.UNII_VENDORS = "codex,claude-api,antigravity";
 process.env.UNII_PICK = "codex:gpt-6.3-astra:medium:slow";
-process.env.UNII_COMPACTOR = "claude-api:opus-5.5:low:slow";
+process.env.UNII_COMPACTOR = "claude-api:opus-5.6:low:slow";
 const { Provider } = await import("./Acp.ts");
 const { AskAI } = await import("./AskAI.ts");
 const { Tools } = await import("./Tools.ts");
@@ -21,12 +21,12 @@ afterEach(async () => {
 const destinations = [
   ["gpt-6.3-astra", "codex", "gpt-6.3-astra", "reasoningEffort"],
   ["gpt-6.2-sol", "codex", "gpt-6.2-sol", "reasoningEffort"],
-  ["opus-5.5", "claudeAgent", "claude-opus-5-5", "effort"],
+  ["opus-5.6", "claudeAgent", "claude-opus-5-6", "effort"],
+  ["sonnet-5.6", "claudeAgent", "claude-sonnet-5-6", "effort"],
   ["fable-5.2", "claudeAgent", "claude-fable-5-2", "effort"],
   ["gemini-4-neon", "antigravity", "gemini-4-neon", "thought_level"],
   ["opencode-go/deepseek-v4.1-flash", "opencode", "opencode-go/deepseek-v4.1-flash", "effort"],
   ["opencode-go/muse-ember-1.1", "opencode", "opencode-go/muse-ember-1.1", "effort"],
-  ["agy-opus-5.5", "antigravity", "claude-opus-5-5", "thought_level"],
 ];
 
 async function fixture(parentThreadId: string, account = crypto.randomUUID() + "@test.invalid", sessionId?: string) {
@@ -301,7 +301,7 @@ test("a blocked parent model still retains its child's verified completion", asy
   try {
     x.s.probe = async picks => [{model:picks[0].model, state:"quota",windows:[]}];
     process.env.UNII_PREFLIGHT = "1";
-    await x.s.api.handle("session/set_model", {sessionId:x.s.id,modelId:"opus-5.5"});
+    await x.s.api.handle("session/set_model", {sessionId:x.s.id,modelId:"opus-5.6"});
     await expect(x.prompt("Delegated task task1 in child thread thread1 [completed].")).rejects.toThrow("Quota exhausted");
     const mem = x.s.open().mem;
     const rows = Array.from({length:mem.count},(_,i)=>Memory.message(mem,i)!);

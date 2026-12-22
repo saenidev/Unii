@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-MODELS = {"codex": "gpt-6.3-astra", "claude": "claude-opus-5-5", "agy": "gemini-4-neon"}
+MODELS = {"codex": "gpt-6.3-astra", "claude": "claude-opus-5-6", "agy": "gemini-4-neon"}
 MODES = ("native", "managed")
 CMD = "cat nonce.txt"
 ARGS = {"command": CMD, "device": "t3"}

@@ -5,7 +5,7 @@ import {join} from "node:path";
 const cwd = process.env.UNII_DIR = mkdtempSync(join(tmpdir(), "builder-test-"));
 process.env.UNII_VENDORS = "codex,claude-api,antigravity";
 process.env.UNII_PICK = "codex:gpt-6.3-astra:medium:slow";
-process.env.UNII_COMPACTOR = "claude-api:opus-5.5:low:slow";
+process.env.UNII_COMPACTOR = "claude-api:opus-5.6:low:slow";
 const {Provider} = await import("./Acp.ts");
 const {Tools} = await import("./Tools.ts");
 const {Memory} = await import("./Memory.ts");
@@ -55,7 +55,7 @@ test("a builder uses a tracked background job and cannot smuggle job options", a
   s.active = true;
   const job = Tools.call(tools,"main","pi_builder",{task:"verify",command:"bad",wake:false},s.abort.signal,"job");
   const op = sent.find(m=>m.op==="clientJob");
-  expect(op.input.job.input).toEqual({task:"verify",background:"Pi Builder · Opus 5.5",wake:true});
+  expect(op.input.job.input).toEqual({task:"verify",background:"Pi Builder · Opus 5.6",wake:true});
   expect(typeof op.input.token).toBe("string");
   await api.receive({local:"operationResult",id:op.id,value:{text:"started",fail:false,token:op.input.token}});
   expect((await job).text).toContain("automatically");

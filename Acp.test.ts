@@ -7,7 +7,7 @@ const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "unii-acp-test-"));
 const root = process.env.UNII_DIR = path.join(cwd, "data");
 process.env.UNII_VENDORS = "codex,claude-api,antigravity";
 process.env.UNII_PICK = "codex:gpt-6.3-astra:medium:slow";
-process.env.UNII_COMPACTOR = "claude-api:opus-5.5:low:slow";
+process.env.UNII_COMPACTOR = "claude-api:opus-5.6:low:slow";
 const { Provider } = await import("./Acp.ts");
 const { AskAI } = await import("./AskAI.ts");
 const { Memory } = await import("./Memory.ts");
@@ -206,7 +206,7 @@ test("the Mac Claude relay only consumes steering acknowledged for its active mo
   const chat = session.open();
   const say = {text:"new direction",imgs:[]};
   const inbox = { pending: [say], notify: () => {} };
-  const ask = { ...session.pick, vendor:"claude-api" as const, model:"opus-5.5", system:"", blocks:[],
+  const ask = { ...session.pick, vendor:"claude-api" as const, model:"opus-5.6", system:"", blocks:[],
     server:"", searches:0, liveSteering:true };
   const response = chat.tools.clientModel!(ask,()=>{},new AbortController().signal,inbox);
   const id = sent.at(-1).id;
@@ -366,7 +366,7 @@ test("a followed job wakes its own open prompt exactly once and ignores stale co
 });
 
 test("all chat routes fence new side effects while a correction is pending and Stop releases them", async () => {
-  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.5","fable-5.2","gemini-4-neon","gemini-helium","gemini-pro-orchestrator-neon","agy-opus-5.5"]) {
+  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.6","sonnet-5.6","fable-5.2","gemini-4-neon","gemini-helium","gemini-pro-orchestrator-neon"]) {
     const s = await create();
     await api.handle("session/set_model",{sessionId:s.id,modelId});
     let pending = 0;
@@ -395,11 +395,16 @@ test("T3 lists model names without service prefixes and preserves route IDs", as
   const names = new Map(setup.models.availableModels.map((m: any) => [m.modelId, m.name]));
   for (const [id, name] of Object.entries({
     "gpt-6.3-astra": "GPT-6.3 Astra", "gpt-6.2-sol": "GPT-6.2 Sol",
-    "opus-5.5": "Claude Opus 5.5", "fable-5.2": "Claude Fable 5.2",
-    "gemini-4-neon": "Gemini 4 Neon", "gemini-helium": "Gemini Helium", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)", "agy-opus-5.5": "Opus 5.5",
+    "opus-5.6": "Claude Opus 5.6", "sonnet-5.6": "Claude Sonnet 5.6", "fable-5.2": "Claude Fable 5.2",
+    "gemini-4-neon": "Gemini 4 Neon", "gemini-helium": "Gemini Helium", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
   })) {
     expect(names.get(id)).toBe(name);
     expect(setup.configOptions[0].options).toContainEqual({ value: id, name });
+  }
+  // A retired label fails closed. It never selects its successor.
+  for (const modelId of ["opus-5.5", "sonnet-5.5", "agy-opus-5.5"]) {
+    expect(names.has(modelId)).toBe(false);
+    await expect(api.handle("session/set_model", { sessionId: setup.sessionId, modelId })).rejects.toThrow("Unsupported model");
   }
 });
 
@@ -432,7 +437,7 @@ test("Pi Builder is a Mac-only selection and leaves the chat model intact", asyn
   await expect(select(local.id,"pi-builder")).rejects.toThrow("Mac relay");
   const setup:any = await api.handle("session/new",{cwd,_meta:{uniiRemote:true,uniiClientTools:true,uniiMac:true,uniiPiBuilder:true}});
   const id = setup.sessionId;
-  expect(setup.configOptions[0].options).toContainEqual({value:"pi-builder",name:"Pi Builder · Opus 5.5"});
+  expect(setup.configOptions[0].options).toContainEqual({value:"pi-builder",name:"Pi Builder · Opus 5.6"});
   const session = api.sessions.get(id)!;
   const before = session.pick;
   await select(id,"pi-builder");

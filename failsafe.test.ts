@@ -28,7 +28,7 @@ const { AskAI } = await import("./AskAI.ts");
 const { Memory } = await import("./Memory.ts");
 const { MASTER } = await import("./Tools.ts");
 
-const SHARE = { vendor: "claude-api" as const, model: "claude-opus-5-5", effort: "medium", speed: "slow", system: MASTER, searches: 1, server: "" };
+const SHARE = { vendor: "claude-api" as const, model: "claude-opus-5-6", effort: "medium", speed: "slow", system: MASTER, searches: 1, server: "" };
 
 const BROKE = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
 const LIMIT = "This request would exceed your organization's rate limit of 80,000 output tokens per minute.";

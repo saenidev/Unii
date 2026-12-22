@@ -49,9 +49,9 @@ async function runHost() {
     UNII_DIR: home, UNII_SITE: site, UNII_NO_TELEMETRY: "1", UNII_LOCAL_VOICE: process.env.UNII_LOCAL_VOICE ?? (mac ? "1" : "0"), UNII_COMPUTER_HOME: home,
     UNII_PREFLIGHT: process.env.UNII_PREFLIGHT ?? "1",
     UNII_VENDORS: process.env.UNII_VENDORS ?? "codex,claude-api,antigravity,opencode-go",
-    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.5,fable-5.2,gemini-4-neon,gemini-helium,gemini-pro-orchestrator-neon,agy-opus-5.5,opencode-go/deepseek-v4.1-flash,opencode-go/muse-ember-1.1",
+    UNII_MODELS: process.env.UNII_MODELS ?? "gpt-6.3-astra,gpt-6.2-sol,opus-5.6,sonnet-5.6,fable-5.2,gemini-4-neon,gemini-helium,gemini-pro-orchestrator-neon,opencode-go/deepseek-v4.1-flash,opencode-go/muse-ember-1.1",
     UNII_PICK: process.env.UNII_PICK ?? "codex:gpt-6.3-astra:medium:slow",
-    UNII_COMPACTOR: process.env.UNII_COMPACTOR ?? "claude-api:opus-5.5:low:slow",
+    UNII_COMPACTOR: process.env.UNII_COMPACTOR ?? "claude-api:opus-5.6:low:slow",
   });
   // The registered provider never forwards ambient service credentials.
   for (const key of ["OPENAI_API_KEY","ANTHROPIC_API_KEY","APNS_KEY","RESEND_API_KEY","UNII_AFTER","UNII_WORKER"]) delete process.env[key];

@@ -1,6 +1,6 @@
 # Unii in Hermes
 
-Select **Unii** in the Hermes model picker. Opus 5.5 is the initial default.
+Select **Unii** in the Hermes model picker. Opus 5.6 is the initial default.
 In a new chat, send `unii status` without a slash to check the account and
 selected model. Hermes handles slash commands itself. The model list comes
 from the same ACP host as T3. Each completion opens a fresh transport session.

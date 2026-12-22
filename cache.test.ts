@@ -42,7 +42,7 @@ const { AskAI } = await import("./AskAI.ts");
 const { Memory } = await import("./Memory.ts");
 const { MASTER } = await import("./Tools.ts");
 
-const PICK = { vendor: "claude-api" as const, model: "claude-opus-5-5", effort: "medium", speed: "slow" };
+const PICK = { vendor: "claude-api" as const, model: "claude-opus-5-6", effort: "medium", speed: "slow" };
 const SHARE = { ...PICK, system: MASTER, searches: 0, server: "" };
 
 // Clock

@@ -7,29 +7,28 @@ import { pick_html } from "./web/src/Html.ts";
 
 const offer: Offer = {
   vendors: ["codex", "claude-api", "antigravity"],
-  models: ["gpt-6.3-astra", "gpt-6.2-sol", "opus-5.5", "fable-5.2", "gemini-4-neon", "agy-opus-5.5"],
+  models: ["gpt-6.3-astra", "gpt-6.2-sol", "opus-5.6", "sonnet-5.6", "fable-5.2", "gemini-4-neon"],
 };
 const pick: Pick = { vendor: "codex", model: "gpt-6.3-astra", effort: "max", speed: "slow" };
 
-test("the web picker exposes only configured models and distinguishes both Opus routes", () => {
+test("the web picker exposes only configured models at the efforts and speeds they support", () => {
   const v = Object.assign(View.view_new(), offer, { pick });
   const html = pick_html(null, false, View.view_pick(v), v).join("");
   expect(html.match(/<option /g)).toHaveLength(6);
   expect(html).toContain("ChatGPT · GPT-6.3 Astra");
-  expect(html).toContain("Antigravity · Opus 5.5");
+  expect(html).toContain("Claude Sonnet 5.6");
   expect(html).not.toContain("haiku");
   for (const label of offer.models) {
     const next = Pick.move(pick, "model", offer, label)!;
     expect(Pick.read(next, offer)).toEqual(next);
     expect(html).toContain('value="' + label + '"');
   }
-  const agy = Pick.move(pick, "model", offer, "agy-opus-5.5")!;
-  const opus = Pick.move(pick, "model", offer, "opus-5.5")!;
-  expect(Pick.ask(agy).model).toBe(Pick.ask(opus).model);
-  expect(agy.vendor).not.toBe(opus.vendor);
-  expect(agy.effort).toBe("high");
-  expect(Pick.read({ ...agy, effort: "xhigh" }, offer)).toBeNull();
-  expect(Pick.move(pick, "model", offer, "gemini-4-neon")?.effort).toBe("xhigh");
+  const opus = Pick.move(pick, "model", offer, "opus-5.6")!;
+  expect(Pick.ask(opus).model).toBe("claude-opus-5-6");
+  expect(Pick.read({ ...opus, speed: "fast" }, offer)).toBeNull();
+  const neon = Pick.move(pick, "model", offer, "gemini-4-neon")!;
+  expect(neon.effort).toBe("xhigh");
+  expect(Pick.read({ ...neon, effort: "max" }, offer)).toBeNull();
   expect(Pick.move(pick, "model", offer, "gpt-6-astra")).toBeNull();
 });
 
@@ -216,7 +215,7 @@ test("Codex context uses the last call, including decreases, while billing uses 
 });
 
 test("Antigravity relays genuine context snapshots for both model families", async () => {
-  for (const [model, size] of [["gemini-4-neon", 1048576], ["claude-opus-5-5", 1000000]] as const) {
+  for (const [model, size] of [["gemini-4-neon", 1048576], ["claude-opus-5-6", 1000000]] as const) {
     const update = (used: number, capacity = size, sessionId = "session") => ({
       method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used, size: capacity } },
     });
@@ -255,7 +254,7 @@ test("Claude counts cached input once and replaces running output on each delta"
 });
 
 test("both Antigravity routes follow ordered text and image corrections in the same ACP session", async () => {
-  for (const model of ["gemini-4-neon","claude-opus-5-5"]) {
+  for (const model of ["gemini-4-neon","claude-opus-5-6"]) {
     const inbox = { pending:[{text:"first",imgs:[]},{text:"second",imgs:[{type:"image/png",data:"YQ=="}]}], notify(){} };
     const sent:any[] = [];
     const finish = (id:number) => ({id,result:{stopReason:"end_turn"}});

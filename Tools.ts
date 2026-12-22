@@ -369,7 +369,7 @@ export namespace Tools {
   }
 
   const recall = spec("recall", "Find visible Unii memories by topic. Use zoom for a full original.", {query:STR}, ["query"]);
-  const builder = spec("pi_builder", "Delegate a self-contained implementation to Pi Builder · Opus 5.5 Medium when requested. Fresh in this project, no history, MCP or other workers. Include tests and constraints. No secrets. Completion is automatic.",
+  const builder = spec("pi_builder", "Delegate a self-contained implementation to Pi Builder · Opus 5.6 Medium when requested. Fresh in this project, no history, MCP or other workers. Include tests and constraints. No secrets. Completion is automatic.",
     { task: STR }, ["task"]);
 
   export function build(tools: Tools, task: string, signal: AbortSignal, id: string, background = false): Promise<Out> {
@@ -377,7 +377,7 @@ export namespace Tools {
       return Promise.resolve({fail:true, text:"Pi Builder requires a connected Mac relay and a nonempty assignment."});
     const follow = background && tools.jobEvents && tools.backgroundCommands;
     return Tools.job(tools, "t3", {name:"pi_builder", cwd:"main", input:{
-      task:redact(task), ...(follow ? {background:"Pi Builder · Opus 5.5", wake:true} : {})
+      task:redact(task), ...(follow ? {background:"Pi Builder · Opus 5.6", wake:true} : {})
     }}, signal, id);
   }
 

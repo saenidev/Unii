@@ -24,9 +24,10 @@ test("health reports expiring quotas, missing models and missing login without r
     {id:"gemini-weekly",remaining_fraction:0},{id:"3p-5h",remaining_fraction:0.95}]}]}}},
     "gemini-4-neon-high\tGemini\nclaude-opus-5-5-high\tClaude");
   const gem:Pick = {...p,vendor:"antigravity",model:"gemini-4-neon"};
-  const opus:Pick = {...gem,model:"agy-opus-5.5"};
+  // Third-party models draw on their own quota bucket.
+  const opus = {label:"agy-opus",id:"claude-opus-5-5",speeds:["slow"]};
   expect(assess(gem,Pick.model(gem.vendor,gem.model)!,agy).state).toBe("quota");
-  const other = assess(opus,Pick.model(opus.vendor,opus.model)!,agy);
+  const other = assess({...gem,model:opus.label},opus,agy);
   expect(other.state).toBe("ready");
   expect(formatHealth([other])).toContain("95% left");
 });
@@ -50,7 +51,7 @@ test("usage separates measured tokens from unavailable counts and includes compa
     expect(text).toContain("without token data");
     expect(text).not.toContain("$0");
     expect(text).not.toContain("sensitive");
-    const usage = apiTokens({vendor:"claude-api", model:"claude-opus-5-5",effort:"medium",speed:"slow"},
+    const usage = apiTokens({vendor:"claude-api", model:"claude-opus-5-6",effort:"medium",speed:"slow"},
       {input:10,output:5,read:0,write:0,speed:"slow",searches:0,seconds:0});
     expect(usage.microUsd).toBeGreaterThan(0);
   } finally { fs.rmSync(dir,{recursive:true}); }

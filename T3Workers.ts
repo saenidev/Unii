@@ -15,13 +15,13 @@ import type { Out } from "./Agent.ts";
 const routes = {
   "gpt-6.3-astra": ["codex", "gpt-6.3-astra", "reasoningEffort"],
   "gpt-6.2-sol": ["codex", "gpt-6.2-sol", "reasoningEffort"],
-  "opus-5.5": ["claudeAgent", "claude-opus-5-5", "effort"],
+  "opus-5.6": ["claudeAgent", "claude-opus-5-6", "effort"],
+  "sonnet-5.6": ["claudeAgent", "claude-sonnet-5-6", "effort"],
   "fable-5.2": ["claudeAgent", "claude-fable-5-2", "effort"],
   "gemini-4-neon": ["antigravity", "gemini-4-neon", "thought_level"],
   "gemini-helium": ["antigravity", "gemini-helium", "thought_level"],
   "opencode-go/deepseek-v4.1-flash": ["opencode", "opencode-go/deepseek-v4.1-flash", "effort"],
   "opencode-go/muse-ember-1.1": ["opencode", "opencode-go/muse-ember-1.1", "effort"],
-  "agy-opus-5.5": ["antigravity", "claude-opus-5-5", "thought_level"],
 } as const;
 const modes = ["auto", "steer", "queue", "restart"];
 const roles = ["general", "implementation", "review", "research", "design", "test"];

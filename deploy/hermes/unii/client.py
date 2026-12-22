@@ -94,7 +94,7 @@ class UniiClient(ACPClient):
                                 timeout=None, stream=False, unii_effort=None, unii_session=None, **_):
         if is_delegated_child_process_context() or not unii_session:
             raise RuntimeError("Unii shared history is available only to primary Hermes sessions")
-        native = model in ("opus-5.5", "fable-5.2")
+        native = model in ("opus-5.6", "sonnet-5.6", "fable-5.2")
         parts = prompt_parts(messages, tools, tool_choice, native)
         with self._session(_effective_timeout(timeout), allow_file_requests=False) as (session, call):
             sid = session["sessionId"]

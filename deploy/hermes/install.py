@@ -55,10 +55,10 @@ if previous["provider"] != "unii":
             workers.update(provider=previous["provider"], model=previous["default"])
         else:
             workers.update(provider="openai-codex", model="gpt-6.1-sol")
-previous.update(provider="unii", default="opus-5.5", base_url="acp://unii", api_mode="chat_completions")
+previous.update(provider="unii", default="opus-5.6", base_url="acp://unii", api_mode="chat_completions")
 for alias in data.get("model_aliases", {}).values():
     if isinstance(alias, dict) and alias.get("provider") == "anthropic":
-        route = {"claude-opus-5-5":"opus-5.5","claude-fable-5-2":"fable-5.2"}.get(alias.get("model"))
+        route = {"claude-opus-5-6":"opus-5.6","claude-sonnet-5-6":"sonnet-5.6","claude-fable-5-2":"fable-5.2"}.get(alias.get("model"))
         if route:
             alias.update(provider="unii", model=route, base_url="acp://unii")
 buf = io.StringIO()

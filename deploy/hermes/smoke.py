@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="unii-hermes-") as temp:
     init.write_text(source.replace("process_args=relay_args()", f"process_args={args!r}"))
     (profile / "config.yaml").write_text("""model:
   provider: unii
-  default: opus-5.5
+  default: opus-5.6
   base_url: acp://unii
   api_mode: chat_completions
 security: {allow_lazy_installs: false}
@@ -82,7 +82,7 @@ fallback_providers: []
         print("Hermes exit", result.returncode, "response", result.stdout[-500:], result.stderr[-600:])
         assert result.returncode == 0 and (root / "example.txt").read_text() in result.stdout
         usage = list(account.glob("users/*/usage/*.jsonl"))
-        assert any(json.loads(row)["model"] == "claude-opus-5-5" and json.loads(row)["ok"]
+        assert any(json.loads(row)["model"] == "claude-opus-5-6" and json.loads(row)["ok"]
                    for file in usage for row in file.read_text().splitlines())
         print("Claude Code tool round trip passed")
     finally:

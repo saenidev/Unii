@@ -28,7 +28,7 @@ export const OFFER: Offer = {
 export const WORK       = config_path(config_get("work", DIR + "/work"));
 export const RULES      = config_path(config_get("rules", ""));
 export const AFTER      = config_get("after", "");
-export const PICK       = config_run("pick", config_get("pick", "claude-api:sonnet-5.5:medium:slow"));
+export const PICK       = config_run("pick", config_get("pick", "claude-api:sonnet-5.6:medium:slow"));
 
 // what every compaction runs on, a chat's and an import's alike, whatever
 // the chat's pick

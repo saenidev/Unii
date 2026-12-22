@@ -71,7 +71,7 @@ Chat.take(chat, Chat.push(chat, null, "user", "hi"));
 await Bun.sleep(10);
 const model = chat.pick.model;
 const waited = Chat.waits(chat);
-const to = { ...chat.pick, model: model === "opus-5.5" ? "haiku-5.5" : "opus-5.5" };
+const to = { ...chat.pick, model: model === "opus-5.6" ? "haiku-5.5" : "opus-5.6" };
 const acted = await Chat.act(chat, "pick", { $: "pick", to }, "");
 console.log(JSON.stringify({ model, waited, acted, picked: chat.pick.model, to: to.model, after: Chat.waits(chat) }));
 process.exit(0);

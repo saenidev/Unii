@@ -4,7 +4,7 @@ import type { NativeTurn } from "./NativeProtocol.ts";
 import type { Event } from "./AskAI.ts";
 import type { Totals } from "./Usage.ts";
 
-const config = { cwd: "/work", model: "claude-opus-5-5", speed: "slow", effort: "high", server: "http://127.0.0.1:1234/test/main" };
+const config = { cwd: "/work", model: "claude-opus-5-6", speed: "slow", effort: "high", server: "http://127.0.0.1:1234/test/main" };
 const init = { type: "system", subtype: "init", model: config.model, permissionMode: "default",
   mcp_servers: [{ name: "unii", status: "connected" }] };
 const result = { type: "result", subtype: "success", result: "done", stop_reason: "end_turn" };

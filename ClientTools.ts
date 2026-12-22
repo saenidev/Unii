@@ -13,7 +13,7 @@ import type { Out } from "./Agent.ts";
 
 export function toolCall(id: string, job: Job) {
   const { name, input } = job;
-  if (name === "pi_builder") return { toolCallId:id, kind:"other", title:"Pi Builder · Opus 5.5", rawInput:input, locations:[] };
+  if (name === "pi_builder") return { toolCallId:id, kind:"other", title:"Pi Builder · Opus 5.6", rawInput:input, locations:[] };
   const kind = name === "shell" ? "execute" : name === "read" ? "read" : name === "computer" ? "other" : "edit";
   const files = name === "edit" ? (input.edits ?? []).map((e: any) => e.path) : [input.path];
   const locations = files.filter((p: unknown) => typeof p === "string").map((path: string) => ({ path }));

@@ -5,7 +5,7 @@ import type { Ask } from "./AskAI.ts";
 import type { Provider as ProviderType } from "./Acp.ts";
 process.env.UNII_VENDORS="codex,claude-api,antigravity,opencode-go";
 process.env.UNII_PICK="codex:gpt-6.3-astra:medium:slow";
-process.env.UNII_COMPACTOR="claude-api:opus-5.5:low:slow";
+process.env.UNII_COMPACTOR="claude-api:opus-5.6:low:slow";
 const { Provider } = await import("./Acp.ts");
 const { Memory } = await import("./Memory.ts");
 const meta={uniiRemote:true,uniiMac:true,uniiClientTools:true,uniiNativeV1:["codex","antigravity","claude-api"]};
@@ -56,7 +56,7 @@ test("primary native calls preserve memory across drivers and managed mode and r
     await prompt("/unii harness native");
     await prompt("/unii harness claude native");
     await prompt("/unii harness antigravity native");
-    for (const modelId of ["gpt-6.3-astra","opus-5.5","gemini-4-neon"]) {
+    for (const modelId of ["gpt-6.3-astra","opus-5.6","gemini-4-neon"]) {
       await api.handle("session/set_model",{sessionId,modelId});
       await prompt("sample-"+modelId);
     }
@@ -170,11 +170,11 @@ test("provider modes follow the vendor across models, Pi, slash commands and rec
     events.length = 0;
     await configure("harness_claude", "native");
     expect(session.harness).toBe("unii");
-    await switchTo("opus-5.5");
+    await switchTo("opus-5.6");
     expect(session.harness).toBe("native");
     await command("/unii harness codex native");
     expect(events.filter(e=>e.local==="nativeClose")).toHaveLength(0);
-    await command("/unii model agy-opus-5.5");
+    await command("/unii model gemini-helium");
     expect(session.harness).toBe("unii");
     expect(events.filter(e=>e.local==="nativeClose")).toHaveLength(1);
     await switchTo("fable-5.2");
@@ -199,7 +199,7 @@ test("provider modes follow the vendor across models, Pi, slash commands and rec
     await api.handle("session/resume",{sessionId,cwd,_meta:{...flags,uniiResume:{settings}}});
     const restored = api.sessions.get(sessionId)!;
     expect(restored.harness).toBe("native");
-    await switchTo("opus-5.5");
+    await switchTo("opus-5.6");
     expect(restored.harness).toBe("unii");
     await switchTo("gemini-4-neon");
     expect(restored.harness).toBe("native");
@@ -230,7 +230,7 @@ test("missing CLIs, invalid modes and active turns cannot change provider choice
     } finally { session.active = false; }
     expect(session.harness).toBe("unii");
     await api.handle("session/close",{sessionId});
-    await api.handle("session/resume",{cwd,sessionId,_meta:{...meta,uniiResume:{settings:{model:"opus-5.5",harness:"native"}}}});
+    await api.handle("session/resume",{cwd,sessionId,_meta:{...meta,uniiResume:{settings:{model:"opus-5.6",harness:"native"}}}});
     expect(api.sessions.get(sessionId)?.modeFor("claude-api")).toBe("native");
     expect(api.sessions.get(sessionId)?.modeFor("codex")).toBe("unii");
   } finally { await api.close(); }

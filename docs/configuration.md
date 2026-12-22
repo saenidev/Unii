@@ -15,7 +15,7 @@ also be set as the variable `UNII_<KEY>`:
   runs both OpenCode modes through the Mac relay.
 - `models`: the models offered, by label ([Pick.ts](../Pick.ts); default all).
 - `pick`: what a chat runs on until it picks another,
-  `vendor:model:effort:speed` (default `claude-api:sonnet-5.5:medium:slow`).
+  `vendor:model:effort:speed` (default `claude-api:sonnet-5.6:medium:slow`).
 - `compactor`: what writes the summaries (default
   `claude-api:haiku-5.5:high:slow`).
 - `agents`: what subagents run on (default: the chat's pick).
