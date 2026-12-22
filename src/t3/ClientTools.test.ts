@@ -243,6 +243,67 @@ test("an approved background source delivers one redacted completion with its pr
   } finally { await client.close(); }
 });
 
+// Runs one command the model waits on, approved at once.
+function waited(name: string, command: string) {
+  const events: any[] = [], results: any[] = [];
+  const running = Promise.withResolvers<void>(), completed = Promise.withResolvers<void>();
+  const cwd = join(root, name);
+  fs.mkdirSync(cwd);
+  const client: ClientTools = new ClientTools(name, cwd, [], (m: any) => {
+    if (m.method === "session/request_permission")
+      return queueMicrotask(() => client.reply({ id: m.id, result: { outcome: { outcome: "selected", optionId: "allow" } } }));
+    events.push(m.params.update);
+    if (m.params.update.status === "in_progress") running.resolve();
+  }, true, (token, out) => { results.push({ token, out }); completed.resolve(); });
+  client.begin(1);
+  const call = client.run("clientJob", { id: name, move: "private-token", job: { name: "shell", input: { command } } },
+    new AbortController().signal);
+  const ends = () => events.filter(e => ["completed", "failed"].includes(e.status));
+  return { client, call, cwd, ends, results, running: running.promise, completed: completed.promise };
+}
+
+test("a waited command moves once, outlives its reply and reports on its own row", async () => {
+  const s = waited("move", "sleep 0.6; echo password=hidden-value; touch done");
+  await s.running;
+  s.client.moveJobs(50);
+  s.client.moveJobs(50);
+  expect(await s.call).toMatchObject({ fail: false, token: "private-token", text: expect.stringContaining("moved to the background") });
+  expect(s.ends()).toHaveLength(0);
+  s.client.finish(1);
+  await s.completed;
+  expect(fs.existsSync(join(s.cwd, "done"))).toBe(true);
+  expect(s.results).toHaveLength(1);
+  expect(s.results[0]).toMatchObject({ token: "private-token", out: { fail: false } });
+  expect(s.results[0].out.text).not.toContain("hidden-value");
+  expect(s.ends()).toMatchObject([{ toolCallId: "move", status: "completed" }]);
+  await s.client.close();
+});
+
+test("a short command ends in place, and Stop kills a waited or moved one", async () => {
+  const short = waited("short", "sleep 0.2; echo quick");
+  await short.running;
+  short.client.moveJobs();
+  const out: any = await short.call;
+  expect(out.text).toContain("quick");
+  expect(out.token).toBeUndefined();
+  expect(short.results).toEqual([]);
+  await short.client.close();
+
+  const both = [waited("stop-waited", "sleep 0.8; touch bad"), waited("stop-moved", "sleep 0.8; touch bad")];
+  await Promise.all(both.map(s => s.running));
+  both[1].client.moveJobs(0);
+  await both[1].call;
+  both.forEach(s => s.client.cancel());
+  await expect(both[0].call).rejects.toThrow();
+  await Bun.sleep(1000);
+  for (const s of both) {
+    expect(fs.existsSync(join(s.cwd, "bad"))).toBe(false);
+    expect(s.ends()).toMatchObject([{ status: "failed" }]);
+    expect(s.results).toEqual([]);
+    await s.client.close();
+  }
+});
+
 test("a direct SSH socket is specific to the configured host and default account", () => {
   const host = "my-vps";
   expect(remoteSocket(host, "my-vps /home/example\n")).toBe(

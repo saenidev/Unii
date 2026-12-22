@@ -112,6 +112,26 @@ test("local streaming emits a message once and terminates interrupted tool rows"
   await client.close();
 });
 
+test("native replies are separate messages, and text after a tool never rejoins the one above it",async()=>{
+  const updates:any[]=[];
+  const client=new ClientTools("ids",cwd,[],(m:any)=>updates.push(m.params.update));
+  client.begin(1);
+  const say=($:"Delta"|"Entry",text:string)=>channel.display({$,kind:"unii",text});
+  const channel=client.nativeTurn(new AbortController().signal);
+  say("Delta","fi"); say("Delta","rst"); say("Entry","first");
+  channel.finish();
+  // A later call of the same open turn answers a message sent meanwhile.
+  const next=client.nativeTurn(new AbortController().signal);
+  next.display({$:"Delta",kind:"unii",text:"sec"});
+  next.display({$:"Entry",kind:"tool",text:"Bash pwd",of:"one"});
+  next.display({$:"Delta",kind:"unii",text:"ond"});
+  const ids=updates.filter(u=>u.sessionUpdate==="agent_message_chunk").map(u=>u.messageId);
+  expect(ids).toHaveLength(4);
+  expect(ids[0]).toBe(ids[1]);
+  expect(new Set(ids).size).toBe(3);
+  await client.close();
+});
+
 test("native workspace suppresses duplicate file schemas and keeps tracked background jobs",async()=>{
   const {Tools} = await import("../tools/Tools.ts");
   const api=new Provider(()=>{});

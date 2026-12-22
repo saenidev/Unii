@@ -133,6 +133,16 @@ export class Session {
   }
   followJobs = false;
   private waiting = new Map<string,string>();
+  // Commands the model is waiting on, which a new user message can move to
+  // the background. Older relays can't.
+  movesJobs = false;
+  private foreground = new Map<string,string>();
+  private moveJobs() {
+    if (!this.foreground.size) return;
+    // Followed before the relay is asked: its result can beat its reply here.
+    for (const [token, label] of this.foreground) this.waiting.set(token, label);
+    this.api.send({local:"moveJobs", sessionId:this.id});
+  }
   private changed?: ReturnType<typeof Promise.withResolvers<void>>;
   private change() {
     return (this.changed ??= Promise.withResolvers<void>()).promise;
@@ -223,7 +233,12 @@ export class Session {
     return permitted;
   }
 
+  // The reply being written. T3 adds text to the message it last opened, even
+  // above a newer message from the user, unless each reply has its own ID.
+  private reply = "";
+
   update(update: object) {
+    if ((update as any).sessionUpdate === "tool_call") this.reply = "";
     this.api.send({ method: "session/update", params: { sessionId: this.id, update } });
   }
 
@@ -234,7 +249,8 @@ export class Session {
   // Separate successive assistant messages even when the CLI emits no newline.
   text(text: string) {
     const prefix = !this.streamed && this.wrote ? "\n\n" : "";
-    this.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: prefix + text } });
+    if (!this.streamed || !this.reply) this.reply = crypto.randomUUID();
+    this.update({ sessionUpdate: "agent_message_chunk", messageId: this.reply, content: { type: "text", text: prefix + text } });
     this.wrote = true;
   }
 
@@ -379,9 +395,21 @@ export class Session {
     const label = (job.name === "shell" || job.name === "pi_builder") && job.input.background;
     if (job.input.wake !== undefined && (!this.jobEvents || !label || typeof job.input.wake !== "boolean"))
       throw Error("wake requires a supported background command.");
+    const token = crypto.randomUUID();
+    if (job.name === "shell" && !label && this.jobEvents && this.movesJobs) {
+      this.foreground.set(token, String(job.input.command).slice(0,100));
+      let moved = false;
+      try {
+        const { token: ack, ...out } = await this.api.operation(this.id, "clientJob", {id,job,move:token}, signal);
+        moved = ack === token;
+        return out;
+      } finally {
+        this.foreground.delete(token);
+        if (!moved) this.forgetJob(token);
+      }
+    }
     if (!label || !this.jobEvents || !(job.input.wake ?? this.followJobs))
       return this.api.operation(this.id, "clientJob", {id,job}, signal);
-    const token = crypto.randomUUID();
     this.waiting.set(token,label);
     try {
       const result = await this.api.operation(this.id, "clientJob", {id,job,token}, signal);
@@ -452,6 +480,7 @@ export class Session {
       } else {
         if (this.failure) throw Error("The model failed before accepting this correction. Check /unii recover.");
         Chat.take(chat, Chat.push(chat, null, "user", message, names));
+        this.moveJobs();
       }
       await Disk.synced();
     });
@@ -649,9 +678,9 @@ export class Session {
 }
 
 // Send the first chunk immediately. Merge only adjacent text from the same
-// session within one short frame. A permission, tool, or result flushes first.
+// reply within one short frame. A permission, tool, or result flushes first.
 export function streamUpdates(send: Send): Send {
-  let session: string | undefined, until = 0;
+  let session: string | undefined, message: string | undefined, until = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: any;
   function flush() {
@@ -670,9 +699,10 @@ export function streamUpdates(send: Send): Send {
       return send(frame);
     }
     const now = performance.now();
-    if (session !== p.sessionId || now >= until) {
+    if (session !== p.sessionId || message !== p.update.messageId || now >= until) {
       flush();
       session = p.sessionId;
+      message = p.update.messageId;
       until = now + 12;
       return send(frame);
     }
@@ -830,6 +860,7 @@ export class Provider {
         session.nativeVendors = harnesses.map(h => h.vendor).filter(v => p._meta.uniiNativeV1.includes(v));
       session.piBuilder = session.remote && session.clientTools && session.mac && p._meta?.uniiPiBuilder === true;
       session.jobEvents = session.backgroundCommands && p._meta?.uniiJobEvents === true;
+      session.movesJobs = p._meta?.uniiMoveJobs === true;
       if (session.remote && p._meta?.uniiHealth === true) {
         if (session.nativeVendors.length) session.nativeProbe = (picks,refresh) => this.operation(id, "health", {picks, refresh, native:true},
           AbortSignal.any([session.abort.signal, AbortSignal.timeout(9500)]));

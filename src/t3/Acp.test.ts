@@ -365,6 +365,81 @@ test("a followed job wakes its own open prompt exactly once and ignores stale co
   expect(calls[1]).not.toContain("sample output");
 });
 
+test("a message sent while a command runs moves it to the background and its result returns once", async () => {
+  const {sessionId} = await api.handle("session/new",{cwd,_meta:{
+    uniiRemote:true,uniiClientTools:true,uniiBackgroundCommands:true,uniiJobEvents:true,uniiMoveJobs:true,
+  }}) as {sessionId:string};
+  const s = api.sessions.get(sessionId)!;
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const calls:string[] = [];
+  AskAI.ask = (ask,on) => {
+    const [call,feed] = AskAI.tie(on,undefined,()=>{},()=>{});
+    if (!ask.liveSteering) { feed.end({ok:true,text:"fixture",left:[]}); return call; }
+    calls.push(ask.blocks.at(-1)!.text);
+    started.resolve();
+    void finish.promise.then(()=> {
+      feed.on({$:"Entry",kind:"unii",text:"reply " + calls.length});
+      feed.end({ok:true,text:"done",left:[]});
+    });
+    return call;
+  };
+  const turn = s.prompt([{type:"text",text:"initial task"}]);
+  await started.promise;
+  const run = (id:string) => Tools.job(s.chat!.tools,"t3",{name:"shell",input:{command:"sleep 999"},cwd:"main"},new AbortController().signal,id);
+  // One command ends before the message, one right as it is asked to move.
+  const early = run("early");
+  const first = sent.findLast(m=>m.op==="clientJob");
+  await api.receive({local:"operationResult",id:first.id,value:{text:"quick",fail:false}});
+  expect(await early).toEqual({text:"quick",fail:false});
+  const moved = run("moved"), close = run("close");
+  const [slow, quick] = sent.filter(m=>m.op==="clientJob").slice(-2);
+  expect(sent.some(m=>m.local==="moveJobs")).toBe(false);
+  await s.steer("is it done");
+  expect(sent.filter(m=>m.local==="moveJobs")).toEqual([{local:"moveJobs",sessionId}]);
+  await api.receive({local:"operationResult",id:quick.id,value:{text:"ended",fail:false}});
+  expect((await close).text).toBe("ended");
+  // The result may reach the host in the same read as the command's reply.
+  void api.receive({local:"operationResult",id:slow.id,value:{text:"moved",fail:false,token:slow.input.move}});
+  expect(await moved).toEqual({text:"moved",fail:false});
+  finish.resolve();
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  expect(s.workStatus()).toContain("followed commands 1");
+  const event = {local:"jobEvent",sessionId,token:slow.input.move,out:{text:"late output",fail:false}};
+  await api.receive(event);
+  await api.receive(event);
+  expect(await turn).toEqual({stopReason:"end_turn"});
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toContain("Background command completed");
+  // Each reply is a message of its own, or T3 shows it above the user's.
+  const ids = sent.filter(m=>m.params?.update?.sessionUpdate==="agent_message_chunk").map(m=>m.params.update.messageId);
+  expect(ids).toHaveLength(2);
+  expect(new Set(ids).size).toBe(2);
+  expect(ids.every(id=>typeof id==="string" && id)).toBe(true);
+});
+
+test("a relay that can't move commands is never asked to", async () => {
+  const {sessionId} = await api.handle("session/new",{cwd,_meta:{
+    uniiRemote:true,uniiClientTools:true,uniiBackgroundCommands:true,uniiJobEvents:true,
+  }}) as {sessionId:string};
+  const s = api.sessions.get(sessionId)!;
+  const started = Promise.withResolvers<void>();
+  AskAI.ask = (ask,on) => {
+    const [call,feed] = AskAI.tie(on,undefined,()=>{},()=>feed.end({ok:false,text:"stopped",left:[]}));
+    if (!ask.liveSteering) feed.end({ok:true,text:"fixture",left:[]});
+    else started.resolve();
+    return call;
+  };
+  const turn = s.prompt([{type:"text",text:"task"}]);
+  await started.promise;
+  void Tools.job(s.chat!.tools,"t3",{name:"shell",input:{command:"sleep 999"},cwd:"main"},new AbortController().signal,"job");
+  expect(sent.findLast(m=>m.op==="clientJob").input.move).toBeUndefined();
+  await s.steer("hello");
+  expect(sent.some(m=>m.local==="moveJobs")).toBe(false);
+  s.cancel();
+  await turn;
+});
+
 test("all chat routes fence new side effects while a correction is pending and Stop releases them", async () => {
   for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.6","sonnet-5.6","fable-5.2","gemini-4-neon","gemini-helium","gemini-pro-orchestrator-neon"]) {
     const s = await create();
@@ -422,12 +497,19 @@ test("streaming sends the first text immediately and preserves order across tool
   expect(frames.at(-1).method).toBe("session/request_permission");
   chunk("b","next");
   chunk("b"," more");
+  const before = frames.length;
+  for (const messageId of ["one","two"]) for (const text of [messageId,"!"]) send({method:"session/update", params:{
+    sessionId:"c", update:{sessionUpdate:"agent_message_chunk", messageId, content:{type:"text", text}}}});
   chunk("a","again");
   chunk("a"," last");
   await Bun.sleep(25);
   const text = (id:string) => frames.filter(m=>m.params?.sessionId===id).map(m=>m.params.update.content.text).join("");
   expect(text("a")).toBe("first"+"x".repeat(500)+"again last");
   expect(text("b")).toBe("next more");
+  const replies: Record<string,string> = {};
+  for (const { params } of frames.slice(before)) if (params?.sessionId === "c")
+    replies[params.update.messageId] = (replies[params.update.messageId] ?? "") + params.update.content.text;
+  expect(replies).toEqual({ one: "one!", two: "two!" });
   expect(frames.at(-1).params.sessionId).toBe("a");
 });
 

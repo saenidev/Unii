@@ -43,11 +43,17 @@ function output(toolCallId: string, status: "in_progress" | "completed" | "faile
     content: [...diffs, { type: "content", content: { type: "text", text: redact(text) } }] };
 }
 
+// A command the model waits on, until `asked` moves it to the background. A
+// short one gets that many ms to end first.
+type Movable = { controller: AbortController; asked: Promise<number>; start: () => void; end: (out: Out) => void };
+const MOVED = "The user sent a message while this command was running, so it moved to the background. It has not finished, and its result will reach this turn automatically. Don't run it again or wait for it. Read the user's message and answer it now.";
+
 // Keep the approved command, progress and terminal result on one ACP row.
 export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   update: (event: object) => void, permit: (tool: object) => Promise<boolean>,
   execute: (progress: (text: string) => void) => Promise<Out>,
-  background?: { signal: AbortSignal; label: string; start: () => void; end: (out:Out) => void }, changes?: Changes) {
+  background?: { signal: AbortSignal; label: string; start: () => void; end: (out:Out) => void }, changes?: Changes,
+  movable?: Movable) {
   const toolCallId = background ? "unii-background:" + id : id;
   const tool = toolCall(toolCallId, job);
   if (background) tool.title = background.label;
@@ -64,7 +70,7 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
     return { text, fail: true };
   }
   update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" });
-  const execution = background?.signal ?? signal;
+  const execution = background?.signal ?? movable?.controller.signal ?? signal;
   changes?.before(tool);
   const run = async () => {
     let raw: Out;
@@ -79,7 +85,7 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
     const diffs = changes?.after(tool);
     if (!execution.aborted) {
       update(output(toolCallId, out.fail ? "failed" : "completed", out.text, diffs));
-      background?.end(out);
+      (background ?? movable)?.end(out);
     }
     return out;
   };
@@ -88,12 +94,16 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
     void run();
     return { text: "Started in T3: " + background.label + ". Still running. Output and exit status appear on the command.", fail: false };
   }
-  signal.addEventListener("abort", cancelled, { once: true });
+  // Until it moves, the command ends with its turn.
+  const stop = () => { movable?.controller.abort(); cancelled(); };
+  signal.addEventListener("abort", stop, { once: true });
   try {
-    const out = await run();
+    const out = await Promise.race([run(), ...(movable ? [movable.asked.then(ms => Bun.sleep(ms))] : [])]);
     signal.throwIfAborted();
-    return out;
-  } finally { signal.removeEventListener("abort", cancelled); }
+    if (out) return out;
+    movable!.start();
+    return { text: MOVED, fail: false };
+  } finally { signal.removeEventListener("abort", stop); }
 }
 
 // Keep the approval and its result on the same row, even when concurrent
@@ -156,7 +166,10 @@ export class ClientTools {
   private prompts = new Set<number | string>();
   private turn?: AbortController;
   private host: HostTools;
-  private running = new Map<string, AbortController>();
+  private running = new Map<string, AbortController>(); // by tool row
+  private asks = new Set<(ms: number) => void>();
+  // The reply being written, as in Acp.ts.
+  private message = "";
 
   constructor(private sessionId: string, private cwd: string, servers: HostServer[], private send: (msg: object) => void, private backgroundCommands = false,
     private completed?: (token:string,out:Out) => void) {
@@ -174,11 +187,16 @@ export class ClientTools {
 
   cancel() {
     this.turn?.abort();
-    for (const [id, ctrl] of this.running) {
+    for (const [row, ctrl] of this.running) {
       ctrl.abort();
-      this.update(output("unii-background:" + id, "failed", "Stopped."));
+      this.update(output(row, "failed", "Stopped."));
     }
     this.running.clear();
+  }
+
+  // The user wrote while the model waits on commands. Let it answer.
+  moveJobs(ms = 3000) {
+    for (const ask of this.asks) ask(ms);
   }
 
   async close() {
@@ -187,6 +205,7 @@ export class ClientTools {
   }
 
   private update(update: object) {
+    if ((update as any).sessionUpdate === "tool_call") this.message = "";
     this.send({ method: "session/update", params: { sessionId: this.sessionId, update } });
   }
 
@@ -262,7 +281,8 @@ export class ClientTools {
           return;
         }
         if (event.$ === "Delta" || !streamed) {
-          this.update({sessionUpdate:"agent_message_chunk", content:{type:"text", text:
+          if (!streamed || !this.message) this.message = crypto.randomUUID();
+          this.update({sessionUpdate:"agent_message_chunk", messageId:this.message, content:{type:"text", text:
             (wrote && !streamed ? "\n\n" : "") + event.text}});
           wrote = true;
         }
@@ -315,7 +335,12 @@ export class ClientTools {
     const why = job.name === "shell" ? guardReason(String(job.input.command), this.cwd) : undefined;
     if (why !== undefined) return guarded(id, job, event => this.update(event), why);
     const controller = label ? new AbortController() : undefined;
-    const execution = controller?.signal ?? signal;
+    const row = label ? "unii-background:" + id : id;
+    const moving = typeof input.move === "string" && job.name === "shell" && !label && this.completed ? new AbortController() : undefined;
+    const asked = Promise.withResolvers<number>();
+    if (moving) this.asks.add(asked.resolve);
+    let moved = false;
+    const execution = controller?.signal ?? moving?.signal ?? signal;
     const result = await workspaceJob(id, job, signal,
       event => this.update(event), tool => this.permission(tool, signal),
       progress => builder ? piBuilder(this.cwd, job.input.task, execution,
@@ -327,11 +352,16 @@ export class ClientTools {
         : Machine.run({ ...job, cwd: "." }, this.cwd, execution, progress),
       controller ? {
         signal: controller.signal, label: label.trim(),
-        start: () => this.running.set(id, controller),
+        start: () => this.running.set(row, controller),
         end: out => {
-          if (this.running.delete(id) && input.token) this.completed?.(input.token,out);
+          if (this.running.delete(row) && input.token) this.completed?.(input.token,out);
         },
-      } : undefined, new Changes(this.cwd));
+      } : undefined, new Changes(this.cwd), moving && {
+        controller: moving, asked: asked.promise,
+        start: () => { moved = true; this.running.set(row, moving); },
+        end: out => { if (this.running.delete(row)) this.completed?.(input.move,out); },
+      }).finally(() => this.asks.delete(asked.resolve));
+    if (moved) return {...result, token:input.move};
     return input.token && !result.fail ? {...result, token:input.token} : result;
   }
 }

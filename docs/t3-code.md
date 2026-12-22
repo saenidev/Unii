@@ -115,8 +115,12 @@ There is no persistent subscription after quitting T3.
 
 While Unii is working, send a correction normally to steer the active turn.
 Queue still waits for the next turn. Stop still cancels work, including tools
-waiting for approval. A running command can finish before the model acts on
-your correction. For an urgent cancellation use Stop.
+waiting for approval. For an urgent cancellation use Stop.
+
+A message sent while Unii's shell tool runs a command gives it three seconds
+to finish. Then the command moves to the background, so the model can answer.
+It keeps its row, and its result reaches the same turn. A CLI's own shell
+in Native mode, and other long tools, still finish first.
 
 The [T3 desktop fork](https://github.com/saenidev/t3code/blob/jun/unii-release/docs/user/unii.md)
 recognizes the local command by its filename, `uniichat-acp`. It sends
