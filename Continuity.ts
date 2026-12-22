@@ -1,7 +1,6 @@
 // ACP owns a stable stdio connection. Its socket/SSH hop can come and go.
 // Only discovery and session configuration can be reconstructed. Work that
 // reached a lost connection may already have had an effect, so never replay it.
-import { harnesses } from "./HarnessModes.ts";
 import { createInterface } from "node:readline";
 
 type Frame = { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: any; local?: string };
@@ -10,7 +9,7 @@ export type Dial = (receive: (msg: Frame) => void, lost: () => void) => Promise<
 type Session = { params: any; settings: Record<string,string>; instructions?: string; runtime?: string; followJobs?:boolean; refused?: string };
 // The host answered, and said no. The link works, so dialling again can't help.
 class Refused extends Error {}
-const settings = ["model", "thought_level", "speed", "harness", ...harnesses.map(h => h.id)];
+const settings = ["model", "thought_level", "speed", "harness"];
 const safe = new Set(["initialize","session/new","session/resume"]);
 const disconnected = "Private connection interrupted. Work may already have run. Reconnecting without replaying it. Check /unii recover before continuing.";
 
@@ -166,9 +165,7 @@ export class Continuity {
           // understand our resume metadata. Restore acknowledged picks only.
           for (const configId of settings) {
             const value = s.settings[configId];
-            if (configId === "harness" && options?.some((o:any) => harnesses.some(h => h.id === o.id))) continue;
-            if ((configId === "harness" || configId.startsWith("harness_")) &&
-                (value === "managed" || value === "unii") && !options?.some((o:any) => o.id === configId)) continue;
+            if (configId === "harness" && !options?.some((o:any) => o.id === configId)) continue;
             if (!value || options?.some((o:any) => o.id === configId && o.currentValue === value)) continue;
             // The host says why at the next prompt. Keep the pick it refused,
             // so another reconnect can't run its default model instead.

@@ -91,7 +91,8 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
   const writer = pipe ?? ssh!.stdin;
   const reader = pipe ?? ssh!.stdout;
   let backgroundCommands = false;
-  const nativeVendors = (!local || !runner) && process.platform === "darwin" && process.env.UNII_NATIVE !== "0" ? availableNative() : [];
+  // Hermes brings its own runner, tools and approvals, so it never gets Native.
+  const nativeVendors = !runner && process.platform === "darwin" && process.env.UNII_NATIVE !== "0" ? availableNative() : [];
   const pending = new Map<string|number,View>();
   const views = new Map<string, View>();
   const jobs = new Map<string,AbortController>();

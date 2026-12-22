@@ -46,11 +46,10 @@ export function options(pick: Pick, session?: Session) {
   return [
     { id: "model", category: "model", type: "select", name: "Model", currentValue: session?.builderSelected ? builder.label : pick.model,
       options: menu(!!session?.piBuilder).map(m => ({ value: m.label, name: modelName(m) })) },
-    ...harnesses.filter(h => session?.nativeVendors.includes(h.vendor)).map(h => ({
-      id: h.id, category: "model_config", type: "select", name: "Unii · " + h.name,
-      description: "Applies only to " + h.name + " models run through Unii. Both modes share Unii memory.",
-      currentValue: session!.modeFor(h.vendor), options: modes,
-    })),
+    // No category: T3 then shows it on every model, not just the current one.
+    ...(session?.nativeVendors.length ? [{ id: "harness", type: "select", name: "Tools",
+      description: "Applies to every model in Unii. Both share the same memory.",
+      currentValue: session.mode, options: modes }] : []),
     ...(!session?.builderSelected && model.speeds.length > 1 ? [{ id: "speed", category: "model_config", type: "select", name: "Speed",
       currentValue: pick.speed, options: choices(model.speeds) }] : []),
     ...(session?.builderSelected || model.efforts?.length === 1 ? [] : [{ id: "thought_level", category: "thought_level", type: "select", name: "Effort", currentValue: pick.effort,
@@ -87,9 +86,10 @@ export class Session {
   backgroundCommands = false;
   jobEvents = false;
   nativeVendors: string[] = [];
-  private readonly nativeModes = new Set<string>();
+  mode: "native" | "unii" = "native";
+  // A CLI the Mac doesn't have leaves its models on Unii's tools.
   modeFor(vendor: string) {
-    return this.nativeModes.has(vendor) ? "native" : "unii";
+    return this.mode === "native" && this.nativeVendors.includes(vendor) ? "native" : "unii";
   }
   get harness() {
     return this.builderSelected ? "unii" : this.modeFor(this.pick.vendor);
@@ -98,36 +98,27 @@ export class Session {
     this.codex.close();
     if (this.harness === "native") this.api.send({local:"nativeClose", sessionId:this.id});
   }
-  // What a reconnect could not restore: the model, or a provider's mode.
-  // Nothing else runs in its place until the user picks again.
+  // The model a reconnect could not restore. No other runs in its place
+  // until the user picks again.
   lostModel = "";
-  readonly lostModes = new Map<string,string>();
   selectModel(next: Pick) {
     this.lostModel = "";
     if (next.vendor !== this.pick.vendor) this.closeRunner();
     this.pick = next;
     this.builderSelected = false;
   }
-  setHarness(value: string, vendor?: string) {
-    if (!vendor && this.builderSelected) throw Error("Pi Builder runs separately. Name a provider to change its mode.");
-    const target = vendor ?? this.pick.vendor;
+  setHarness(value: string) {
     if (value === "mcp" || value === "managed") value = "unii";
-    if (value !== "native" && value !== "unii") throw Error("Use /unii harness [codex|claude|antigravity|opencode] mcp|native.");
-    if (!harnesses.some(h => h.vendor === target)) throw Error("This provider has no native mode.");
-    if (value === "native" && !this.nativeVendors.includes(target))
-      throw Error("Native mode requires this provider’s CLI on the Mac relay.");
-    this.lostModes.delete(target);
-    if (this.modeFor(target) === value) return;
-    if (!this.builderSelected && target === this.pick.vendor) this.closeRunner();
-    if (value === "native") this.nativeModes.add(target);
-    else this.nativeModes.delete(target);
+    if (value !== "native" && value !== "unii") throw Error("Use /unii harness mcp|native.");
+    if (value === "native" && !this.nativeVendors.length)
+      throw Error("Native mode requires a CLI on the Mac relay.");
+    if (this.mode === value) return;
+    if (this.modeFor(this.pick.vendor) !== value) this.closeRunner();
+    this.mode = value;
   }
   async checkModel() {
-    const lost = this.lostModel || this.lostModes.get(this.pick.vendor);
-    if (lost) throw Error(lost);
+    if (this.lostModel) throw Error(this.lostModel);
     if (this.harness !== "native") return preflight(this.pick, this.probe);
-    if (!this.nativeVendors.includes(this.pick.vendor))
-      throw Error("This native CLI is unavailable. Select another model or use /unii harness mcp.");
     if (this.nativeProbe) await preflight(this.pick, this.nativeProbe, true);
   }
   piBuilder = false;
@@ -854,10 +845,6 @@ export class Provider {
       if (resume) {
         session.followJobs = session.jobEvents && resume.followJobs === true;
         // One setting this host lost must not fail the whole session.
-        const mode = (value: string, vendor: string) => {
-          try { session.setHarness(value, vendor); }
-          catch (error: any) { session.lostModes.set(vendor, error.message); }
-        };
         for (const [key, move] of [["model","model"],["thought_level","effort"],["speed","speed"]] as const) {
           const value = resume.settings?.[key];
           if (typeof value !== "string") continue;
@@ -873,13 +860,7 @@ export class Provider {
           }
           session.pick = item[1];
         }
-        // A pre-upgrade selection belongs to the restored model only.
-        if (resume.settings?.harness && !session.builderSelected && session.pick.vendor !== "openai-api")
-          mode(resume.settings.harness, session.pick.vendor);
-        for (const h of harnesses) {
-          const value = resume.settings?.[h.id];
-          if (value !== undefined) mode(value, h.vendor);
-        }
+        if (resume.settings?.harness === "unii") session.mode = "unii";
         if (typeof resume.instructions === "string") session.instructions = resume.instructions;
         if (typeof resume.runtime === "string") session.runtime = resume.runtime;
       }
@@ -894,10 +875,9 @@ export class Provider {
       case "session/set_config_option": {
         const key = method === "session/set_model" ? "model" : p.configId;
         const value = p.modelId ?? p.value;
-        const route = harnesses.find(h => h.id === key);
-        if (route || key === "harness") {
+        if (key === "harness") {
           if (s.active) throw Error("Change harness between turns.");
-          s.setHarness(value, route?.vendor);
+          s.setHarness(value);
           return {configOptions: options(s.pick, s)};
         }
         if (key === "model" && s.active) throw Error("Change model between turns.");

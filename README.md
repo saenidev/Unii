@@ -55,12 +55,12 @@ Open **[127.0.0.1:8788](http://127.0.0.1:8788)** and enter your email. With no m
 
 ## Use Unii in T3 Code
 
-[Register the Mac launcher](T3.md#build-and-install-the-mac-client), choose **Unii** in the provider picker, then select a model. Send `/unii harness status` to see which mode each provider uses.
+[Register the Mac launcher](T3.md#build-and-install-the-mac-client), choose **Unii** in the provider picker, then select a model. The **Tools** setting in the model menu covers all of them.
 
-- **MCP only** is the default. Unii provides the tools for reading files, editing and running commands.
-- **Native** runs Codex, Claude Code or Antigravity in the Mac project. The CLI supplies local workspace tools. Unii still supplies shared memory, connected services and [tracked jobs](T3.md#live-work-in-t3-code-unii).
+- **MCP only** leaves reading files, editing and running commands to Unii's own tools.
+- **Native** is the default. It runs Codex, Claude Code, Antigravity or OpenCode in the Mac project. The CLI supplies local workspace tools. Unii still supplies shared memory, connected services and [tracked jobs](T3.md#live-work-in-t3-code-unii).
 
-You can use Native for Claude Code and MCP only for Codex in the same conversation. Switching modes leaves the account history intact. For a coding task that should receive only its assignment, use [Pi Builder](T3.md#pi-builder).
+Switching leaves the account history intact. For a coding task that should receive only its assignment, use [Pi Builder](T3.md#pi-builder).
 
 [Compare tools and permissions](T3.md#choose-the-execution-mode) · [See the 84-turn benchmark](docs/harness-paired.md) · [Set up the T3 fork](https://github.com/saenidev/t3code/blob/jun/unii-release/docs/user/unii.md)
 

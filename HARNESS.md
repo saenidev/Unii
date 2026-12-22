@@ -61,7 +61,6 @@ for a correction or `replacement` for supersession. On the host, use
   aggregate profile expiry. It can refresh expired profiles, and doesn't
   expose an authoritative subscription balance through that catalog.
 - OpenCode Go lists only **DeepSeek V4.1 Flash** and **Muse Ember 1.1**.
-  Use `/unii harness opencode mcp` or `/unii harness opencode native`.
   The CLI reports configured credentials and available models. **Listed**
   does not guarantee a successful request. The CLI reports no remaining
   quota window. A quota error on a turn blocks that model until the

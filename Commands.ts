@@ -14,7 +14,7 @@ import { harness, help as harnessHelp, resumeTurn } from "./Harness.ts";
 
 const help = [
   harnessHelp,
-  "**harness [codex|claude|antigravity|opencode] mcp|native** — choose Unii MCP tools only or add native CLI tools. Omit the provider for the current model. Use **harness status** to see all providers.",
+  "**harness native|mcp** — let every model use its own CLI tools on the Mac, or only Unii MCP tools. Use **harness status** to see each provider.",
   "**events on|off|status** — control automatic follow-up for background commands in this session",
   "Use /unii followed by one of these commands.",
   "**status · account · web · devices · mcp** — account, active work, browser, devices or T3 connections",
@@ -28,7 +28,7 @@ const help = [
   "**computer on|off** — allow Mac screen requests in this session. Screen actions still use the T3 permission channel.",
 ].join("\n\n");
 export const commands = [
-  { name: "unii-harness", description: "Choose MCP only or Native per provider", input: { hint: "[codex|claude|antigravity|opencode] mcp | native | status" } },
+  { name: "unii-harness", description: "Choose Native or MCP only for every model", input: { hint: "native | mcp | status" } },
   { name: "unii-events", description: "Follow background completions in this session", input:{hint:"on | off | status"} },
   { name: "unii-recover", description: "Recover assignments or completed worker reports", input:{hint:"[resume|retry <name>]"} },
   { name: "unii-health", description: "Check model availability and subscription limits", input:{hint:"[refresh]"} },
@@ -155,14 +155,10 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
   const root = chat.parent ?? chat;
   switch (name) {
     case "harness": {
-      const words = arg.toLowerCase().split(/\s+/);
-      const mode = words.pop();
-      const target = words.join(" ");
-      const route = harnesses.find(h => [h.command, h.vendor, h.name.toLowerCase()].includes(target) ||
-        (target === "agy" && h.vendor === "antigravity"));
-      if (target && !route) throw Error("Choose codex, claude, antigravity or opencode.");
+      const mode = arg.toLowerCase();
+      if (/\s/.test(mode)) throw Error("One setting covers every provider. Use /unii harness native or /unii harness mcp.");
       if (mode && mode !== "status") {
-        s.setHarness(mode, route?.vendor);
+        s.setHarness(mode);
         s.configChanged();
       }
       const lines = harnesses.map(h => {

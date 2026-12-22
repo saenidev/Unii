@@ -19,8 +19,7 @@ test("restore confirmed sessions after a drop, ignore stale replies and never re
       }
       if (msg.method === "session/set_model")
         receive({id:msg.id,result:{configOptions:[{id:"model",currentValue:"opus-5.6"},{id:"thought_level",currentValue:"high"},
-          {id:"harness_codex",currentValue:"unii"},{id:"harness_claude",currentValue:"native"},
-          {id:"harness_antigravity",currentValue:"unii"}]}});
+          {id:"harness",currentValue:"unii"}]}});
       if (msg.id === 5) { receive({id:msg.id,result:{stopReason:"end_turn"}}); recovered.resolve(); }
     }};
   };
@@ -43,7 +42,7 @@ test("restore confirmed sessions after a drop, ignore stale replies and never re
     expect(connections[1].messages.map(m=>m.method)).toEqual(["initialize","session/resume","session/prompt"]);
     const p = connections[1].messages[1].params;
     expect(p._meta.uniiResume.settings).toEqual({model:"opus-5.6",thought_level:"high",
-      harness_codex:"unii",harness_claude:"native",harness_antigravity:"unii"});
+      harness:"unii"});
     expect(p._meta.uniiResume.instructions).toBe("rules");
     expect(p._meta.uniiResume.runtime).toContain("context");
     expect(p.sessionId).toBe("s");

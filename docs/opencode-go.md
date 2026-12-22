@@ -76,7 +76,7 @@ connects only to an already running host.
 
 1. Initialize ACP and open a session in an empty project containing a
    random value in a fixture file. Check the two Go names and set
-   `model`, `harness_opencode` (`unii` or `native`) and `thought_level`.
+   `model`, `harness` (`unii` or `native`) and `thought_level`.
 2. Run `/unii health refresh`. Check for both Go models. Ask for an
    exact readiness reply while supplying a separate random code.
 3. Request `date` for message 0. Verify one tool call and match the

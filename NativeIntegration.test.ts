@@ -17,16 +17,19 @@ test("native selection negotiates only with a capable Mac and restores with the 
     const make=async(_meta:object)=>await api.handle("session/new",{cwd,_meta}) as any;
     for(const flags of [{},{...meta,uniiMac:false},{...meta,uniiClientTools:false}]){
       const s=await make(flags);
-      expect(s.configOptions.some((o:any)=>o.id==="harness_codex")).toBeFalse();
+      expect(s.configOptions.some((o:any)=>o.id==="harness")).toBeFalse();
+      expect(api.sessions.get(s.sessionId)?.harness).toBe("unii");
       await expect(api.handle("session/set_config_option",{sessionId:s.sessionId,configId:"harness",value:"native"})).rejects.toThrow("relay");
     }
     const s=await make(meta);
     const {sessionId}=s;
-    const value=(r:any)=>r.configOptions.find((o:any)=>o.id==="harness_codex").currentValue;
-    expect(value(s)).toBe("unii");
-    expect(value(await api.handle("session/set_config_option",{sessionId,configId:"harness",value:"native"}))).toBe("native");
+    const value=(r:any)=>r.configOptions.find((o:any)=>o.id==="harness").currentValue;
+    expect(value(s)).toBe("native");
+    expect(value(await api.handle("session/set_config_option",{sessionId,configId:"harness",value:"unii"}))).toBe("unii");
     await api.handle("session/close",{sessionId});
-    expect(value(await api.handle("session/resume",{sessionId,cwd,_meta:{...meta,uniiResume:{settings:{harness:"native"}}}}))).toBe("native");
+    expect(value(await api.handle("session/resume",{sessionId,cwd,_meta:{...meta,uniiResume:{settings:{harness:"unii"}}}}))).toBe("unii");
+    await api.handle("session/prompt",{sessionId,prompt:[{type:"text",text:"/unii harness native"}]});
+    expect(api.sessions.get(sessionId)?.harness).toBe("native");
     await api.handle("session/prompt",{sessionId,prompt:[{type:"text",text:"/unii harness managed"}]});
     expect(api.sessions.get(sessionId)?.harness).toBe("unii");
   } finally {await api.close();}
@@ -53,9 +56,6 @@ test("primary native calls preserve memory across drivers and managed mode and r
   const session=api.sessions.get(sessionId)!;
   const prompt=(text:string)=>api.handle("session/prompt",{sessionId,prompt:[{type:"text",text}]});
   try{
-    await prompt("/unii harness native");
-    await prompt("/unii harness claude native");
-    await prompt("/unii harness antigravity native");
     for (const modelId of ["gpt-6.3-astra","opus-5.6","gemini-4-neon"]) {
       await api.handle("session/set_model",{sessionId,modelId});
       await prompt("sample-"+modelId);
@@ -143,7 +143,7 @@ test("Antigravity counts input separately from cache reads, unlike Codex", async
     .toMatchObject({input:250,cached:12000,output:20});
 });
 
-test("provider modes follow the vendor across models, Pi, slash commands and reconnects", async () => {
+test("one switch covers every provider across models, Pi, slash commands and reconnects", async () => {
   const events: any[] = [];
   const api = new Provider(m => events.push(m));
   const flags = {...meta, uniiNativeV1:[...meta.uniiNativeV1,"opencode-go"], uniiPiBuilder:true};
@@ -151,113 +151,79 @@ test("provider modes follow the vendor across models, Pi, slash commands and rec
   const {sessionId} = created;
   const session = api.sessions.get(sessionId)!;
   const switchTo = (modelId:string) => api.handle("session/set_model", {sessionId, modelId});
-  const configure = (configId:string, value:string) => api.handle("session/set_config_option", {sessionId, configId, value});
   const command = (text:string) => api.handle("session/prompt", {sessionId, prompt:[{type:"text",text}]});
+  const closed = () => events.filter(e=>e.local==="nativeClose").length;
+  const models = ["gpt-6.3-astra","opus-5.6","gemini-4-neon","opencode-go/muse-ember-1.1"];
   try {
-    const controls = created.configOptions.filter((o:any) => o.id.startsWith("harness_"));
-    expect(controls.map((o:any)=>o.name)).toEqual(["Unii · Codex","Unii · Claude Code","Unii · Antigravity","Unii · OpenCode Go"]);
-    for (const control of controls) {
-      expect(control.currentValue).toBe("unii");
-      expect(control.options.map((o:any)=>o.name)).toEqual(["MCP only","Native"]);
-    }
-    await switchTo("opencode-go/deepseek-v4.1-flash");
-    expect(session.pick.effort).toBe("low");
-    await command("/unii harness opencode native");
-    await switchTo("opencode-go/muse-ember-1.1");
-    expect(session.harness).toBe("native");
-    await expect(switchTo("opencode-go/deepseek-v4.1-flash-fast")).rejects.toThrow("Unsupported");
-    await switchTo("gpt-6.3-astra");
-    events.length = 0;
-    await configure("harness_claude", "native");
-    expect(session.harness).toBe("unii");
-    await switchTo("opus-5.6");
-    expect(session.harness).toBe("native");
-    await command("/unii harness codex native");
-    expect(events.filter(e=>e.local==="nativeClose")).toHaveLength(0);
-    await command("/unii model gemini-helium");
-    expect(session.harness).toBe("unii");
-    expect(events.filter(e=>e.local==="nativeClose")).toHaveLength(1);
-    await switchTo("fable-5.2");
-    expect(session.harness).toBe("native");
-    await command("/unii harness unii");
-    expect(session.harness).toBe("unii");
-    await switchTo("gpt-6.2-sol");
-    expect(session.harness).toBe("native");
+    const controls = created.configOptions.filter((o:any) => o.id.startsWith("harness"));
+    expect(controls).toHaveLength(1);
+    expect(controls[0]).toMatchObject({ id:"harness", name:"Tools", currentValue:"native" });
+    // T3 shows an option of this category only on the current model.
+    expect(controls[0].category).toBeUndefined();
+    expect(controls[0].options.map((o:any)=>o.name)).toEqual(["Native","MCP only"]);
+    for (const model of models) { await switchTo(model); expect(session.harness).toBe("native"); }
+    const before = closed();
+    await command("/unii harness mcp");
+    expect(closed()).toBe(before + 1);
+    for (const model of models) { await switchTo(model); expect(session.harness).toBe("unii"); }
+    expect(closed()).toBe(before + 1);
     await switchTo("pi-builder");
+    session.setHarness("native");
     expect(session.harness).toBe("unii");
-    expect(()=>session.setHarness("native")).toThrow("Pi Builder");
-    await command("/unii harness agy native");
     await command("/unii harness status");
     const status = events.filter(e=>e.params?.update?.sessionUpdate==="agent_message_chunk").at(-1).params.update.content.text;
     expect(status).toContain("Codex · Native");
-    expect(status).toContain("Claude Code · MCP only");
-    expect(status).toContain("Antigravity · Native");
     expect(status).toContain("Pi Builder · isolated");
+    await expect(command("/unii harness codex mcp")).rejects.toThrow("every provider");
+    await command("/unii harness unii");
     const last = await switchTo("gpt-6.3-astra") as any;
     const settings = Object.fromEntries(last.configOptions.map((o:any)=>[o.id,o.currentValue]));
     await api.handle("session/close",{sessionId});
     await api.handle("session/resume",{sessionId,cwd,_meta:{...flags,uniiResume:{settings}}});
-    const restored = api.sessions.get(sessionId)!;
-    expect(restored.harness).toBe("native");
-    await switchTo("opus-5.6");
-    expect(restored.harness).toBe("unii");
-    await switchTo("gemini-4-neon");
-    expect(restored.harness).toBe("native");
-    await command("/unii harness mcp");
-    expect(restored.harness).toBe("unii");
-    await command("/unii harness native");
-    await command("/unii harness managed");
-    expect(restored.harness).toBe("unii");
-    expect(restored.modeFor("codex")).toBe("native");
-    expect(restored.modeFor("opencode-go")).toBe("native");
+    expect(api.sessions.get(sessionId)!.harness).toBe("unii");
     const other = await api.handle("session/new",{cwd,_meta:flags}) as any;
-    expect(api.sessions.get(other.sessionId)?.modeFor("codex")).toBe("unii");
+    expect(api.sessions.get(other.sessionId)?.harness).toBe("native");
   } finally { await api.close(); }
 });
 
-test("missing CLIs, invalid modes and active turns cannot change provider choices",async()=>{
+test("a missing CLI stays on Unii's tools, and an invalid mode or active turn changes nothing",async()=>{
   const api = new Provider(()=>{});
   try {
-    const {sessionId,configOptions} = await api.handle("session/new",{cwd,_meta:{...meta,uniiNativeV1:["codex"]}}) as any;
-    const set = (configId:string,value:string)=>api.handle("session/set_config_option",{sessionId,configId,value});
-    expect(configOptions.filter((o:any)=>o.id.startsWith("harness_")).map((o:any)=>o.id)).toEqual(["harness_codex"]);
-    await expect(set("harness_claude","native")).rejects.toThrow("CLI");
-    await expect(set("harness_codex","wrong")).rejects.toThrow("mcp|native");
+    const {sessionId} = await api.handle("session/new",{cwd,_meta:{...meta,uniiNativeV1:["codex"]}}) as any;
+    const set = (value:string)=>api.handle("session/set_config_option",{sessionId,configId:"harness",value});
     const session = api.sessions.get(sessionId)!;
+    expect(session.modeFor("codex")).toBe("native");
+    expect(session.modeFor("claude-api")).toBe("unii");
+    await expect(set("wrong")).rejects.toThrow("mcp|native");
     session.active = true;
-    try {
-      await expect(set("harness_codex","native")).rejects.toThrow("between turns");
-    } finally { session.active = false; }
-    expect(session.harness).toBe("unii");
-    await api.handle("session/close",{sessionId});
-    await api.handle("session/resume",{cwd,sessionId,_meta:{...meta,uniiResume:{settings:{model:"opus-5.6",harness:"native"}}}});
-    expect(api.sessions.get(sessionId)?.modeFor("claude-api")).toBe("native");
-    expect(api.sessions.get(sessionId)?.modeFor("codex")).toBe("unii");
+    try { await expect(set("unii")).rejects.toThrow("between turns"); }
+    finally { session.active = false; }
+    expect(session.mode).toBe("native");
   } finally { await api.close(); }
 });
 
-test("a reconnect keeps a session whose model or native CLI is gone, and runs nothing in its place", async () => {
+test("a reconnect keeps a session whose model is gone, and runs no other in its place", async () => {
   const cwd = process.cwd();
   const api = new Provider(() => {}, "lost@example.invalid");
-  const meta = { uniiRemote:true, uniiHome:cwd, uniiMac:true, uniiClientTools:true };
+  const meta = { uniiRemote:true, uniiHome:cwd, uniiMac:false, uniiClientTools:true };
   const resume = async (settings:object) => {
     const sessionId = crypto.randomUUID();
     await api.handle("session/resume",{cwd,sessionId,_meta:{...meta,uniiResume:{settings}}});
     return api.sessions.get(sessionId)!;
   };
   try {
-    const retired = await resume({model:"opus-5.5",harness_codex:"unii"});
+    const retired = await resume({model:"opus-5.5",harness:"unii"});
     await expect(retired.checkModel()).rejects.toThrow("Select a model again");
     // Changing how a provider runs is not choosing a model.
-    await api.handle("session/set_config_option",{sessionId:retired.id,configId:"harness_codex",value:"unii"});
+    await api.handle("session/set_config_option",{sessionId:retired.id,configId:"harness",value:"unii"});
     await expect(retired.checkModel()).rejects.toThrow("Select a model again");
     await api.handle("session/set_model",{sessionId:retired.id,modelId:"opus-5.6"});
     expect(retired.lostModel).toBe("");
     expect(retired.pick.model).toBe("opus-5.6");
 
-    const native = await resume({model:"opus-5.6",harness_claude:"native",harness_antigravity:"native"});
-    await expect(native.checkModel()).rejects.toThrow("CLI on the Mac relay");
-    await api.handle("session/set_config_option",{sessionId:native.id,configId:"harness_claude",value:"unii"});
-    expect([...native.lostModes.keys()]).toEqual(["antigravity"]);
+    // The Mac's CLIs are gone: Unii's own tools take over.
+    const native = await resume({model:"opus-5.6",harness:"native"});
+    expect(native.harness).toBe("unii");
+    expect(native.lostModel).toBe("");
   } finally { await api.close(); }
 });
