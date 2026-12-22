@@ -3,7 +3,7 @@
 // and a separate forward for Antigravity's per-call MCP URL.
 import { createConnection } from "node:net";
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { readLines } from "./Lines.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
@@ -143,7 +143,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
     if (!writer.writable) throw Error("SSH channel closed.");
     send(msg);
   }
-  const back = createInterface({input:reader,crlfDelay:Infinity});
+  const back = readLines(reader);
   if (release) back.once("line", release);
   async function execute(msg:any, signal:AbortSignal) {
     const {input,op,id,sessionId} = msg;

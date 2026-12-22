@@ -5,7 +5,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { createInterface } from "node:readline";
+import { readLines } from "./Lines.ts";
 import { accountSocket } from "./Note.ts";
 
 process.umask(0o077);
@@ -66,7 +66,7 @@ async function runHost() {
     }), account);
     stream.on("error", () => stream.destroy());
     stream.once("close", () => void api.close());
-    const input = createInterface({ input: stream, crlfDelay: Infinity });
+    const input = readLines(stream);
     input.on("line", line => {
       try { void api.receive(JSON.parse(line)); }
       catch { api.send({ id: null, error: { code: -32700, message: "Invalid JSON" } }); }
@@ -149,7 +149,7 @@ if (values["local-relay"]) {
     const jobs = new Map<string, AbortController>();
     conn.on("error", lost);
     conn.once("close", lost);
-    const responses = createInterface({ input: conn, crlfDelay: Infinity });
+    const responses = readLines(conn);
     responses.on("line", async line => {
       let msg;
       try { msg = JSON.parse(line); if (!msg || typeof msg !== "object") throw Error(); }
