@@ -50,6 +50,18 @@ test("credentials are masked before pagination, summarization and agent persiste
   for (const plain of ["CPU and token usage", "Use process.env.API_KEY", "api_key=$KEY", "foo@example.invalid", "repo/project", "unrelated ordinary prose"]) {
     expect(redact(plain)).toBe(plain);
   }
+  // Services that aren't listed, by the shape of their keys.
+  const body = "0c25ec797e01_dpdQqM_3UIK09GSRcD6GpGjtinNzVixa".split("").reverse().join("");
+  for (const prefix of ["oc_sk_", "acme_live_", "gsk_", "nvapi-", "dop_v1_", "xx-api-"]) {
+    expect(redact("use " + prefix + body + " please")).toBe("use [REDACTED] please");
+    expect(redact(JSON.stringify({ x: prefix + body }))).toBe('{"x":"[REDACTED]"}');
+    expect(() => validateNote("the key is " + prefix + body)).toThrow();
+  }
+  for (const plain of ["toolu_01UXDBQV49CmfPjYf1zwPRna", "msg_01UXDBQV49CmfPjYf1zwPRnaXyZ", "t3-thread://v2/e796971d-cbf1-4a31-aef7-b09e3da28aae",
+    "acp-model-options-b8cd4e48bf7aaf059ce70a6ae4f30103f1d6c12faf61c696", "agent_a0d895b003187af57", "strict_50ms_flag_V2_some_long_name_ok", "from_AN_Interview_Transcript_12_December_2026", "ses_12a9kq03Ab7cQwErTyUiOpAsDf", "test_updatesTheUserProfileWithLongName2",
+    "sha256:9af09446d9df47110cc5db388f5812900b07173632c89e85fabc7435e01e2121", "https://github.com/saenidev/t3code/actions/runs/51013908771"]) {
+    expect(redact(plain)).toBe(plain);
+  }
   // Tool calls are logged as JSON, so quotes inside a value are escaped.
   const quoted = JSON.stringify({ password, api_key:"abc123" });
   for (const input of [{ content:quoted }, { content:JSON.stringify({ nested:quoted }) },
@@ -62,7 +74,7 @@ test("credentials are masked before pagination, summarization and agent persiste
     expect(redact(text)).toBe(text);
   }
   const start = performance.now();
-  for (const long of ["a-", "ab.cd_", "\\", "token=\\\""]) redact("token " + long.repeat(40000));
+  for (const long of ["a-", "ab.cd_", "aB3_", "ab_C1", "\\", "token=\\\""]) redact("token " + long.repeat(40000));
   expect(performance.now() - start).toBeLessThan(2000);
   const mem = Memory.load(dir, () => { throw Error("no model"); });
   Memory.stop(mem);
