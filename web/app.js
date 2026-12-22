@@ -1,4 +1,4 @@
-// Clip.ts
+// src/shared/Clip.ts
 var CAP = 30000;
 function clip_end(str, at) {
   if (str.length - at <= CAP) {
@@ -49,7 +49,7 @@ async function* stream_lines(stream, signal) {
   }
 }
 
-// Privacy.ts
+// src/shared/Privacy.ts
 var mask = "[REDACTED]";
 var PEM = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g;
 var tokens = /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|tskey-|glpat-|sb_secret_|lin_api_|hf_|shpat_|whsec_|AGE-SECRET-KEY-|ya29\.|npm_|AIza|[rs]k_live_|[rs]k_test_|SG\.|eyJ)[\w+/.=-]{14,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gi;
@@ -76,7 +76,7 @@ function redact(value) {
   });
 }
 
-// Import.ts
+// src/server/Import.ts
 var NODE = 512;
 var LINE = 480;
 var PRICE = { base: 187, byte: 735, depth: 628 };
@@ -371,7 +371,7 @@ function parts_text(content) {
 `);
 }
 
-// Theme.ts
+// src/view/Theme.ts
 var WHO = { work: "Report", note: "Note" };
 var KIND = {
   user: { dim: false, it: false },
@@ -413,7 +413,7 @@ function look_css(kind, look) {
   return ".msg." + kind + "{" + body + "}";
 }
 
-// Call.ts
+// src/view/Call.ts
 var SHORT = 60;
 var CALL = /^(\S+) (\{[\s\S]*)$/;
 var MCP = /^mcp__.+?__/;
@@ -523,7 +523,7 @@ function object_parse(text) {
   }
 }
 
-// Names.ts
+// src/shared/Names.ts
 var ADJS = `
 red blue green yellow orange purple pink brown black white gray silver golden
 amber azure bronze copper jade lemon lime mint navy peach plum ruby violet
@@ -554,7 +554,7 @@ function name_word(word) {
   return word[0].toUpperCase() + word.slice(1);
 }
 
-// Md.ts
+// src/view/Md.ts
 var NAME2 = new RegExp("\\[(" + NAME + ")\\]", "g");
 var SPAN = new RegExp([
   /`([^`\n]+)`/.source,
@@ -777,7 +777,7 @@ function row_cells(line) {
   return cells.map((c) => span_parse(c.trim().replace(/\\\|/g, "|")));
 }
 
-// Pick.ts
+// src/models/Pick.ts
 var OPUS = { label: "opus-5.6", id: "claude-opus-5-6", speeds: ["slow"], title: "Claude Opus 5.6" };
 var FABLE = { label: "fable-5.2", id: "claude-fable-5-2", speeds: ["slow"], title: "Claude Fable 5.2" };
 var SONNET = { label: "sonnet-5.6", id: "claude-sonnet-5-6", speeds: ["slow"], title: "Claude Sonnet 5.6" };
@@ -881,7 +881,7 @@ var Pick;
   Pick.load = load;
 })(Pick ||= {});
 
-// Price.ts
+// src/models/Price.ts
 var SEARCH = 0.01;
 var RATES = {
   "claude-opus-5-6": { input: 4, write: 5, read: 0.2, output: 20 },
@@ -927,7 +927,7 @@ var Price;
   Price.cost = cost;
 })(Price ||= {});
 
-// View.ts
+// src/view/View.ts
 var BROKE = "out of credit";
 var PACE = 0.0001;
 var email_ask = (github) => "First, what's your email" + (github ? " or @github" : "") + "? I'll send you a quick sign-up link.";

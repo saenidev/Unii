@@ -6,11 +6,11 @@
 // `data-copy`, what Copy copies; `data-usd`, the credit it buys
 // (main.ts), so `credit_html` works wherever it is put.
 
-import * as Call from "../../Call.ts";
-import * as Md from "../../Md.ts";
-import { Pick, type Offer } from "../../Pick.ts";
-import * as Theme from "../../Theme.ts";
-import * as View from "../../View.ts";
+import * as Call from "../../src/view/Call.ts";
+import * as Md from "../../src/view/Md.ts";
+import { Pick, type Offer } from "../../src/models/Pick.ts";
+import * as Theme from "../../src/view/Theme.ts";
+import * as View from "../../src/view/View.ts";
 
 // Constants
 // =========

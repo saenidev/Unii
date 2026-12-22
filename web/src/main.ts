@@ -13,10 +13,10 @@
 // credit is bought through the App Store (APP), and sign-in is by email
 // only (another company's would need Sign in with Apple).
 
-import * as Import from "../../Import.ts";
-import { theme_css } from "../../Theme.ts";
-import * as View from "../../View.ts";
-import { Pick } from "../../Pick.ts";
+import * as Import from "../../src/server/Import.ts";
+import { theme_css } from "../../src/view/Theme.ts";
+import * as View from "../../src/view/View.ts";
+import { Pick } from "../../src/models/Pick.ts";
 import * as Html from "./Html.ts";
 
 // Types

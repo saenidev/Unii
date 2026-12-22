@@ -25,7 +25,7 @@ Set the file to `local` to switch back.
 
 If a trusted hook appends a single line such as `[project] Build ready`
 after a blank line, add `"hermesContextTag": "project"` at the top level
-of the [private integrations file](../../HOSTING.md#optional-service-descriptions)
+of the [private integrations file](../../docs/hosting.md#optional-service-descriptions)
 on the machine running Hermes. The adapter sends that line to the model
 as transient context and keeps it out of the stored user message.
 Leave the setting out to keep the entire message. Pick a distinctive
@@ -34,11 +34,9 @@ tag because matching user-written suffixes receive the same treatment.
 ## Install
 
 Build on each machine from the Unii checkout with dependencies installed.
-Run the signing commands on macOS only. Install the relay on each machine that will run it.
+The build is signed on macOS. Install the relay on each machine that will run it.
 
-    bun build --compile --minify --no-compile-autoload-dotenv --no-compile-autoload-bunfig Hermes.ts --outfile dist/uniichat-hermes
-    codesign --force --sign - --identifier dev.uniichat.hermes --preserve-metadata=entitlements dist/uniichat-hermes
-    codesign --verify --strict dist/uniichat-hermes
+    bun run build:hermes
     install -m 700 dist/uniichat-hermes ~/.local/bin/uniichat-hermes
 
 Run the installer with ruamel.yaml available. It preserves the Hermes user

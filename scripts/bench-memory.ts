@@ -15,8 +15,8 @@ if (!previous || !candidate || !Number.isSafeInteger(count) || count < 256 || co
 
 const home = fs.mkdtempSync(join(os.tmpdir(), "unii-mcp-bench-"));
 process.env.UNII_DIR = home;
-const { Memory } = await import("../Memory.ts");
-const { Disk } = await import("../Disk.ts");
+const { Memory } = await import("../src/memory/Memory.ts");
+const { Disk } = await import("../src/shared/Disk.ts");
 const account = "bench@unii.invalid";
 
 async function fixture() {

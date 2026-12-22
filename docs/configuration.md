@@ -5,7 +5,7 @@ also be set as the variable `UNII_<KEY>`:
 
 - `site`: the server's origin, for sign-in links (default
   http://127.0.0.1:8788). Another port: `UNII_SITE=http://127.0.0.1:9000
-  bun Server.ts 9000`.
+  bun start 9000`.
 - `vendors`: what the server offers, comma-separated: `claude-api`
   (default), `openai-api`, `codex`, `antigravity`, `opencode-go`. For OpenCode
   Go, offer only `opencode-go/deepseek-v4.1-flash` and
@@ -13,7 +13,7 @@ also be set as the variable `UNII_<KEY>`:
   `UNII_PICK=opencode-go:opencode-go/deepseek-v4.1-flash:low:slow`.
   Keep the compactor on an available host route. The hosted T3 profile
   runs both OpenCode modes through the Mac relay.
-- `models`: the models offered, by label ([Pick.ts](../Pick.ts); default all).
+- `models`: the models offered, by label ([Pick.ts](../src/models/Pick.ts); default all).
 - `pick`: what a chat runs on until it picks another,
   `vendor:model:effort:speed` (default `claude-api:sonnet-5.6:medium:slow`).
 - `compactor`: what writes the summaries (default
