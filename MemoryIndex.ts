@@ -133,7 +133,8 @@ export class PassageIndex {
     const names = new Set<string>();
     for (let from = 0; from < count;) {
       const day = index.readUInt32LE(from * SLOT + 8);
-      if (!day) throw Error("Index changed during read");
+      // A message whose line was lost. The others can still be found.
+      if (!day) { from++; continue; }
       let to = from + 1;
       while (to < count && index.readUInt32LE(to * SLOT + 8) === day) to++;
       const name = day + ":" + from;

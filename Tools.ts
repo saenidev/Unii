@@ -93,8 +93,8 @@ type Hooks = {
   halt   : () => AbortSignal;
 };
 
-// the tools: what pays the calls (none: the vendors' keys); where its
-// chat moved (a process's tools URL), once it did
+// the tools: what pays the calls (none: the vendors' keys); away: the
+// requests in flight, each told where its chat moves (a process's tools URL)
 export type Tools = {
   // Embedded clients can use the project root directly, without a main/ subfolder.
   workspace?: boolean;
@@ -115,7 +115,7 @@ export type Tools = {
   url     : string;
   hooks   : Hooks;
   pay?    : Pay;
-  away    : PromiseWithResolvers<string>;
+  away    : Set<(url: string) => void>;
 };
 
 // Constants
@@ -244,7 +244,7 @@ export namespace Tools {
   // key: a chat's moving here keeps its own
   export function serve(mem: Memory, hooks: Hooks, key: string = crypto.randomUUID()): Tools {
     const url = Tools.base() + key + "/";
-    const tools: Tools = { mem, devices: new Map(), agents: new Map(), key, url, hooks, away: Promise.withResolvers() };
+    const tools: Tools = { mem, devices: new Map(), agents: new Map(), key, url, hooks, away: new Set() };
     CHATS.set(key, tools);
     fs.mkdirSync(MAIN, { recursive: true });
     return tools;
@@ -331,7 +331,12 @@ export namespace Tools {
       (result) => (result === null ? no : { result }),
       (err) => ({ error: { code: -32603, message: String(err?.message ?? err) } }),
     );
-    const out = await Promise.race([here, tools.away.promise]);
+    // a request's own promise: a race on one that outlives it would keep its result
+    const { promise: gone, resolve } = Promise.withResolvers<string>();
+    const went = GONE.get(tools.key);
+    went === undefined ? tools.away.add(resolve) : resolve(went);
+    const out = await Promise.race([here, gone]);
+    tools.away.delete(resolve);
     if (typeof out === "string") {
       return Tools.pass(out, key, who, msg, id, req.signal);
     }
@@ -526,7 +531,13 @@ export namespace Tools {
 
   // the job `id` on a device, waited on: started, unless it runs
   export function job(tools: Tools, device: string, job: Job, signal: AbortSignal, id: string): Promise<Out> {
-    const run = tools.devices.get(device)?.jobs.get(id) ?? Tools.start_job(tools, device, job, id);
+    const had = tools.devices.get(device)?.jobs.get(id);
+    if (signal.aborted) {
+      const out = { text: "Stopped.", fail: true };
+      had?.end(out);
+      return Promise.resolve(out);
+    }
+    const run = had ?? Tools.start_job(tools, device, job, id);
     if (typeof run === "string") {
       return Promise.resolve({ text: run, fail: true });
     }
@@ -607,6 +618,10 @@ export namespace Tools {
     const view = busy ?? (agent.role.$ === "sub" ? await Tools.view(tools) : []);
     if (typeof view === "string") {
       return view;
+    }
+    // another tell started it while this one waited on the view
+    if (agent.call !== null) {
+      return Tools.tell(tools, name, message);
     }
     tools.hooks.push(agent, "user", message);
     Tools.run(tools, Object.assign(agent, { view, replies: [], stop: false }));
@@ -716,7 +731,7 @@ export namespace Tools {
     const agents = Tools.working(tools).map(({ role, call, ...a }) => ({ ...a, call: far(call!) }));
     CHATS.delete(tools.key);
     GONE.set(tools.key, url);
-    tools.away.resolve(url);
+    tools.away.forEach((resolve) => resolve(url));
     return { key: tools.key, devices, agents };
   }
 

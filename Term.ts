@@ -9,9 +9,8 @@
 // done or halted; all they left running dies as this unii quits. From a
 // pipe, each line is a message.
 //
-// One executable per platform (the releases uniichat.com/install.sh
-// installs); once a day it asks bend-lang.com's /check (update_check) and
-// notes a newer one. `unii serve` runs the server it carries. The server:
+// It is built from source (T3.md) and never updates itself (update_help).
+// `unii serve` runs the server it carries. The server:
 // the url given, else $UNII_URL, else uniichat.com; each server's session
 // is a file of its own (TOKEN).
 //
@@ -83,7 +82,7 @@ const TOKEN  = HOME + "/" + new URL(SERVER).host + "/token";
 
 const USAGE = `Usage: unii [url]           the chat (url: $UNII_URL, else https://uniichat.com)
        unii login [url]     sign in
-       unii update [url]    install the latest unii (curl | sh, shown first)
+       unii update          how to update this unii
        unii version         this unii's version
        unii serve [port]    your own Unii server, at http://127.0.0.1:8788
                             (another port: set UNII_SITE to its address too),
@@ -93,17 +92,7 @@ const USAGE = `Usage: unii [url]           the chat (url: $UNII_URL, else https:
 UNII_WORK: where the agent works on this computer (default
 ~/.unii/work). UNII_COMPUTER=1: it may use the screen. UNII_HOME: where
 it keeps its sign-in (default ~/.unii).
-Once a day, unii asks bend-lang.com for the latest version, sending only
-its version, OS and CPU type, and whether this computer ever ran its own
-server. UNII_NO_TELEMETRY=1 turns that off.
 In the chat, /help lists every command and key.`;
-
-// the daily version check: what it asks, its cache, and the self-host
-// flag: a file made once this computer serves or opens a server not OURS
-const CHECK   = "https://bend-lang.com/check?p=unii&v=" + VERSION + "&os=" + process.platform + "&arch=" + process.arch;
-const CHECKED = HOME + "/check.json";
-const SELF    = HOME + "/self";
-const DAY     = 86400000;
 
 // this device's name, as the agent sees it: on macOS its local host name
 // (Bonjour's, unique on its network), else the host's
@@ -277,8 +266,7 @@ function term_send(t: Term, msg: View.Client, sent?: View.Sent): void {
   }, said);
 }
 
-// a message of the server: to the view, then to the jobs and the page;
-// the update note comes under the first view, where it is seen
+// a message of the server: to the view, then to the jobs and the page
 function term_hear(t: Term, msg: View.Server): void {
   const first = msg.$ === "view" && t.v.parts.length === 0;
   const was   = t.v.page;
@@ -293,7 +281,6 @@ function term_hear(t: Term, msg: View.Server): void {
   term_print(t, msg);
   if (first) {
     term_history(t);
-    update_check(t);
   }
   term_draw(t);
   if (msg.$ === "state") {
@@ -406,7 +393,7 @@ function term_command(t: Term, text: string): boolean {
   const run = cmd?.[3](t, text.trim().slice(word.length).trim());
   if (run instanceof Promise) {
     t.pending += 1;
-    run.finally(() => {
+    run.catch((err) => term_note(t, String(err?.message ?? err))).finally(() => {
       t.pending -= 1;
       term_idle(t);
     });
@@ -1039,52 +1026,9 @@ function login_fail(why: string): never {
 // Update
 // ======
 
-// marks this computer as one that self-hosted (SELF), for good
-function self_mark(): void {
-  fs.writeFileSync(SELF, "");
-}
-
-// update_check is the whole telemetry: once a day, a GET of CHECK (plus
-// &self=1 once SELF exists; no account, no id), its answer {ver, notice}
-// cached in CHECKED (stamped before the request: one a day); a cached
-// ver newer than this one is a note. It never delays nor fails the chat
-async function update_check(t: Term): Promise<void> {
-  if (process.env.UNII_NO_TELEMETRY) {
-    return;
-  }
-  let last = { t: 0, ver: VERSION, notice: "" };
-  try {
-    last = { ...last, ...JSON.parse(fs.readFileSync(CHECKED, "utf8")) };
-  } catch {}
-  try {
-    if (Date.now() - last.t > DAY) {
-      last.t = Date.now();
-      fs.writeFileSync(CHECKED, JSON.stringify(last) + "\n");
-      const got = await (await fetch(CHECK + (fs.existsSync(SELF) ? "&self=1" : ""), { signal: AbortSignal.timeout(3000) })).json() as { ver?: unknown; notice?: unknown };
-      last.ver = typeof got.ver === "string" ? got.ver : VERSION;
-      last.notice = typeof got.notice === "string" ? got.notice : "";
-      fs.writeFileSync(CHECKED, JSON.stringify(last) + "\n");
-    }
-  } catch {}
-  if (update_newer(last.ver)) {
-    const notice = last.notice.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200);
-    term_note(t, "unii " + last.ver + " is available: run unii update" + (notice === "" ? "" : ". " + notice));
-  }
-}
-
-// whether ver (major.minor.patch) is newer than this unii
-function update_newer(ver: string): boolean {
-  const a = ver.split(".").map(Number);
-  const b = VERSION.split(".").map(Number);
-  return a.length === 3 && a.every(Number.isInteger) && (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
-}
-
-// runs the installer again: the one way unii changes. The command prints
-// first, so one can run it alone.
-function update_run(url: string): void {
-  const cmd = "curl -fsSL " + url + "/install.sh | sh";
-  console.error(cmd);
-  process.exitCode = child.spawnSync("sh", ["-c", cmd], { stdio: "inherit" }).status ?? 1;
+// this build comes from source: upstream's installer would replace it
+function update_help(): void {
+  console.log("This unii is built from source, so it doesn't update itself. In its checkout, run `git pull` and `bun install --frozen-lockfile`; README.md says how to run it, T3.md how to build and install it.");
 }
 
 // Main
@@ -1118,18 +1062,14 @@ if (HELP || ODD !== undefined) {
 } else if (ASKVER) {
   console.log("unii " + VERSION);
 } else if (UPDATE) {
-  update_run(SERVER);
+  update_help();
 } else if (SERVE) {
-  self_mark();
   await (await import("./Server.ts")).serve(Number(PORT ?? 8788), null);
 } else if (LOGIN) {
   await login_run(SERVER);
 } else {
   if (!await term_signed(SERVER)) {
     await login_run(SERVER);
-  }
-  if (SERVER !== OURS) {
-    self_mark();
   }
   const t = term_new(SERVER);
   term_connect(t);

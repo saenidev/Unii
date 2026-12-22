@@ -83,6 +83,55 @@ test("cancel, denied access, invalid target and failure never replay or silently
   } finally {host.close();}
 });
 
+test("a CLI killed by a signal while idle is replaced on the next turn",async()=>{
+  const host = new NativeHarness("/tmp",async()=>new Response());
+  let launched = 0, pid = 0;
+  const driver: NativeDriver = {command:()=>{launched++; return ["/bin/sh","-c","echo $$; exec cat"];},run:async t=>{
+    const lines = t.lines[Symbol.asyncIterator]();
+    if (!t.state.pid) t.state.pid = pid = Number((await lines.next()).value);
+    await t.send({id:1});
+    return (await lines.next()).value;
+  }};
+  const run = () => host.run(input(),driver,inbox(),ctrl(),yes,()=>{});
+  try {
+    await run();
+    await run();
+    expect(launched).toBe(1);
+    process.kill(pid,"SIGKILL");
+    await Bun.sleep(100);
+    expect((await run()).text).toBe('{"id":1}');
+    expect(launched).toBe(2);
+  } finally {host.close();}
+});
+
+test("commands a CLI started end with it, when it exits by itself or is closed",async()=>{
+  const alive = (pid:number) => { try { process.kill(pid,0); return true; } catch { return false; } };
+  for (const exits of [true,false]) {
+    const host = new NativeHarness("/tmp",async()=>new Response());
+    let child = 0;
+    // The child ignores SIGTERM, so only the later SIGKILL ends it.
+    const script = "(trap '' TERM; while :; do sleep 0.1; done) & echo $!; read x; " + (exits ? "exit 1" : "echo done; read y");
+    const driver: NativeDriver = {command:()=>["/bin/sh","-c",script],run:async t=>{
+      const lines = t.lines[Symbol.asyncIterator]();
+      child = Number((await lines.next()).value);
+      await t.send({});
+      return (await lines.next()).value;
+    }};
+    try {
+      const turn = host.run(input(),driver,inbox(),ctrl(),yes,()=>{});
+      if (exits) await expect(turn).rejects.toThrow("exited during the turn");
+      else expect((await turn).text).toBe("done");
+      expect(alive(child)).toBe(true);
+      if (!exits) host.close();
+      await Bun.sleep(2400);
+      expect(alive(child)).toBe(false);
+    } finally {
+      host.close();
+      if (alive(child)) process.kill(child,"SIGKILL");
+    }
+  }
+},10000);
+
 test("only catalog models and effort levels enter the native route",()=>{
   const ask = input();
   expect(nativeRoute(ask)).toBe("codex");

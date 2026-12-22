@@ -18,6 +18,7 @@
 
 import type { Kind } from "./AskAI.ts";
 import { clip_pages, stream_lines } from "./Clip.ts";
+import { redact } from "./Privacy.ts";
 
 // Types
 // =====
@@ -222,9 +223,10 @@ export function import_id(s: Session): string {
 
 // a session's name in Done: its note's date and where (its text less the
 // app's name, whatever it was, and the time: the date's, in the zone of
-// whoever imported it, so another zone named every session anew)
+// whoever imported it, so another zone named every session anew); redacted,
+// as the log keeps it (Memory.push)
 export function import_key(note: { text: string; date?: string }): string {
-  return note.date + " " + note.text.replace(/^.*?(?= session in | chat ")/, "").replace(/, from [^,]*$/, "");
+  return note.date + " " + redact(note.text).replace(/^.*?(?= session in | chat ")/, "").replace(/, from [^,]*$/, "");
 }
 
 // the sessions picked, each its note, then its heads' messages, as JSON

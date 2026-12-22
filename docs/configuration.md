@@ -49,9 +49,6 @@ uniichat.com; `unii <url>` opens any server. Run with
 Computer.swift with swiftc; macOS asks for Screen Recording and
 Accessibility).
 
-Telemetry: once a day the `unii` terminal asks bend-lang.com's /check
-for the latest version (Term.ts update_check), sending its version, OS
-and CPU type, no account and no id; it also says whether this computer
-has ever self-hosted (set for good the first time it runs `unii serve`
-or opens a server other than uniichat.com). It is the one call a
-self-hosted Unii makes to the upstream maintainer. `UNII_NO_TELEMETRY=1` turns it off.
+This build comes from source. The terminal makes no update check, and
+`unii update` only says how to update it from its checkout. The installer
+above is upstream's: it replaces this build with theirs.

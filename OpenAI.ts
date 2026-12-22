@@ -4,8 +4,9 @@
 // off. Reasoning keeps all turns (else a message sent mid-run drops it
 // and misses the cache); the speed is a service tier ("priority" is
 // fast). A marked block is an explicit breakpoint; the end is cached
-// implicitly only if marked. A server_error is busy; failed, incomplete
-// or refused fails. Silent while it reasons, it is dead after 20 min.
+// implicitly only if marked. A server error or a rate limit is busy;
+// failed, incomplete or refused otherwise fails. Silent while it
+// reasons, it is dead after 20 min.
 // Voice: TRANSCRIBER writes a recording out, and says its seconds.
 
 import type { Ask, Img } from "./AskAI.ts";
@@ -25,6 +26,9 @@ type State = { res: any; error: any; use: Usage };
 const TIERS: Record<string, string> = { slow: "default", fast: "fast", ultrafast: "ultrafast" };
 
 const MARK = { mode: "explicit" };
+
+// the codes of a failed response that asking again may mend
+const PASSING = ["server_error", "rate_limit_exceeded"];
 
 export const TRANSCRIBER = "gpt-transcribe";
 
@@ -158,7 +162,7 @@ export namespace OpenAI {
     const refusals = out.flatMap((o) => (o.type === "message" ? o.content : [])).filter((c: any) => c.type === "refusal");
     const step: Step = { out, uses, entries: out.flatMap(OpenAI.entries), stop: "done", why: "", note };
     if (res.status === "failed") {
-      return { ...step, stop: res.error?.code === "server_error" ? "busy" : "fail", why: res.error?.message ?? "failed" };
+      return { ...step, stop: PASSING.includes(res.error?.code) ? "busy" : "fail", why: res.error?.message ?? "failed" };
     }
     if (res.status === "incomplete") {
       return { ...step, stop: "fail", why: "incomplete: " + res.incomplete_details?.reason };

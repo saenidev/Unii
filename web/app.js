@@ -49,6 +49,31 @@ async function* stream_lines(stream, signal) {
   }
 }
 
+// Privacy.ts
+var mask = "[REDACTED]";
+var PEM = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g;
+var tokens = /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|tskey-|glpat-|sb_secret_|lin_api_|hf_|shpat_|whsec_|AGE-SECRET-KEY-|ya29\.|npm_|AIza|[rs]k_live_|[rs]k_test_|SG\.|eyJ)[\w+/.=-]{14,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gi;
+var header = /(\bbearer\s+|\bauthorization\s*:\s*basic\s+)[a-zA-Z0-9_./+=~-]{12,}/gi;
+var url = /(\b[a-z][a-z0-9+.-]{1,18}:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+var field = /((?<![a-z0-9])(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|token|client[_ -]?secret|secret|password|passwd|private[_ -]?key|authorization|session[_-]?(?:cookie|token)|x-api-key)\b(?:\\{0,15}["'])?[ \t]*[:=][ \t]*)(?:(["'])((?:\\.|(?!\2)[^\\\n])*)\2|(\\{1,15}["'])([^\n]*?)(?<!\\)\4|((?:[^\s,;'"&}\]\\]|\\(?!["']))+))/gi;
+var link = /((?:\/auth\?t=|[?&](?:signature|key|code|sig|access_token)=))[^\s'"&<>\\]{12,}/gi;
+var indicator = /private key|:\/\/|sk-|gh[pousr]_|github_pat_|xox[baprs]-|tskey-|glpat-|sb_secret_|lin_api_|hf_|shpat_|whsec_|AGE-SECRET-KEY-|ya29\.|npm_|AIza|[rs]k_(?:live|test)_|SG\.|eyJ|AKIA|ASIA|bearer|basic|api[_ -]?key|token|secret|passw|private[_-]key|authorization|cookie|\/auth\?t=|[?&](?:signature|key|code|sig)=/i;
+function redact(value) {
+  if (!indicator.test(value))
+    return value;
+  return value.replace(PEM, mask).replace(url, "$1" + mask + "@").replace(tokens, mask).replace(header, "$1" + mask).replace(link, "$1" + mask).replace(field, (whole, prefix, plain, quoted, escaped, nested, bare) => {
+    const word = quoted ?? nested ?? bare;
+    if (word === mask || word.startsWith("[REDACTED") || /^(?:\$\{?[\w.]+\}?|process\.env\.[\w]+|null|true|false)$/i.test(word))
+      return whole;
+    if (bare && /^(?:basic|bearer)$/i.test(word))
+      return whole;
+    if (word.length < 6 && !/password|passwd|api[_-]?key/i.test(prefix))
+      return whole;
+    const quote = plain ?? escaped ?? "";
+    return prefix + quote + mask + quote;
+  });
+}
+
 // Import.ts
 var NODE = 512;
 var LINE = 480;
@@ -137,7 +162,7 @@ function import_id(s) {
   return import_key(import_note(s));
 }
 function import_key(note) {
-  return note.date + " " + note.text.replace(/^.*?(?= session in | chat ")/, "").replace(/, from [^,]*$/, "");
+  return note.date + " " + redact(note.text).replace(/^.*?(?= session in | chat ")/, "").replace(/, from [^,]*$/, "");
 }
 async function* import_body(picked) {
   let part = "";
@@ -466,7 +491,7 @@ function input_parse(text) {
   const shut = [];
   let quote = false;
   let esc = false;
-  let field = 0;
+  let field2 = 0;
   for (let i = 0;i < text.length; i++) {
     const c = text[i];
     if (quote) {
@@ -476,16 +501,16 @@ function input_parse(text) {
       quote = true;
     } else if (c === "{" || c === "[") {
       shut.push(c === "{" ? "}" : "]");
-      field = shut.length === 1 ? i + 1 : field;
+      field2 = shut.length === 1 ? i + 1 : field2;
     } else if (c === "}" || c === "]") {
       shut.pop();
     } else if (c === "," && shut.length === 1) {
-      field = i;
+      field2 = i;
     }
   }
   const open2 = quote ? (esc ? text.slice(0, -1) : text) + '"' : text;
   const full = open2.replace(/[\s,]*$/, "") + shut.reverse().join("");
-  return object_parse(full) ?? object_parse(text.slice(0, field) + "}");
+  return object_parse(full) ?? object_parse(text.slice(0, field2) + "}");
 }
 function object_parse(text) {
   try {
@@ -893,9 +918,9 @@ var Price;
     if (rate2 === undefined && minute === undefined) {
       throw new Error("no price for " + model);
     }
-    const tokens = rate2 === undefined ? 0 : use.input * rate2.input + use.write * rate2.write + use.read * rate2.read + use.output * rate2.output;
+    const tokens2 = rate2 === undefined ? 0 : use.input * rate2.input + use.write * rate2.write + use.read * rate2.read + use.output * rate2.output;
     const audio = minute === undefined ? 0 : use.seconds / 60 * minute * 1e6;
-    return Math.ceil(tokens * Price.times(use.speed) + use.searches * SEARCH * 1e6 + audio);
+    return Math.ceil(tokens2 * Price.times(use.speed) + use.searches * SEARCH * 1e6 + audio);
   }
   Price.cost = cost;
 })(Price ||= {});
@@ -1226,8 +1251,8 @@ function view_live(v, agent) {
   }
   return v.pages.get(agent)?.live ?? null;
 }
-function link_open(v, link, attempt = 0) {
-  const ws = link.open("?tab=" + v.tab + "&wire=" + WIRE);
+function link_open(v, link2, attempt = 0) {
+  const ws = link2.open("?tab=" + v.tab + "&wire=" + WIRE);
   let dropped = false;
   let heard = Date.now();
   const tick = setInterval(() => Date.now() - heard > PING && drop(), PING / 2);
@@ -1241,11 +1266,11 @@ function link_open(v, link, attempt = 0) {
     clearInterval(tick);
     ws.close();
     [v.ws, v.up] = [null, false];
-    if (moved || await link.lost(up)) {
+    if (moved || await link2.lost(up)) {
       const failures = up || moved ? 0 : Math.min(4, attempt + 1);
       setTimeout(() => {
         if (!v.ws)
-          link_open(v, link, failures);
+          link_open(v, link2, failures);
       }, moved ? 0 : RETRY * 2 ** failures);
     }
   }
@@ -1262,10 +1287,10 @@ function link_open(v, link, attempt = 0) {
   async function upload(post) {
     const { body, ...rest } = post.msg;
     const query = Object.entries(rest).map(([k, x]) => k + "=" + encodeURIComponent(String(x)));
-    const res = await link.post("/api/act?" + query.join("&"), await body()).catch(() => null);
+    const res = await link2.post("/api/act?" + query.join("&"), await body()).catch(() => null);
     const out = await res?.json().catch(() => null);
     if (out != null) {
-      link.hear({ $: "ack", id: post.msg.id, ...out });
+      link2.hear({ $: "ack", id: post.msg.id, ...out });
     } else if (post.ws === ws && v.ws === ws) {
       drop();
     }
@@ -1282,7 +1307,7 @@ function link_open(v, link, attempt = 0) {
       v.up = true;
       v.pages.clear();
     }
-    link.hear(msg);
+    link2.hear(msg);
     if (join) {
       view_act(v, { $: "Goto", name: v.page?.name ?? null }).forEach((out) => link_send(v, out));
       flush();
@@ -1299,9 +1324,9 @@ function link_note(v, a) {
     v.notes.push(a.error);
   }
 }
-async function post(url, body, auth = {}) {
+async function post(url2, body, auth = {}) {
   const headers = { ...auth, "content-type": "application/json" };
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) }).catch(() => null);
+  const res = await fetch(url2, { method: "POST", headers, body: JSON.stringify(body) }).catch(() => null);
   const out = res === null ? { error: "Can't reach the server." } : await res.json().catch(() => res.ok ? {} : { error: "HTTP " + res.status });
   return { ...out, ok: res?.ok === true, status: res?.status ?? 0 };
 }
@@ -1482,8 +1507,8 @@ function head_html(c, text, device) {
 }
 function images_html(names) {
   const pics = names.map((name) => {
-    const url = "/image/" + esc(name);
-    return `<a href="${url}" target="_blank"><img src="${url}" alt="${esc(name)}" loading="lazy"></a>`;
+    const url2 = "/image/" + esc(name);
+    return `<a href="${url2}" target="_blank"><img src="${url2}" alt="${esc(name)}" loading="lazy"></a>`;
   });
   return names.length === 0 ? "" : `<div class="pics">${pics.join("")}</div>`;
 }
@@ -1641,6 +1666,7 @@ var P = {
   guest: false,
   imgs: [],
   rec: null,
+  mic: false,
   shown: "",
   end: true,
   stick: true,
@@ -1831,7 +1857,9 @@ function submit() {
     }
     return;
   }
-  act({ $: "Send", text, images: P.imgs });
+  if (!act({ $: "Send", text, images: P.imgs })) {
+    return;
+  }
   pics([]);
   BOX.value = "";
   BOX.dispatchEvent(new Event("input"));
@@ -1899,7 +1927,8 @@ function act(a) {
   const said = a.$ === "Send" ? a.text.trim() : "";
   P.end = P.end || a.$ === "Send";
   P.rows = true;
-  for (const msg of view_act(v, a)) {
+  const msgs = view_act(v, a);
+  for (const msg of msgs) {
     if (msg.$ === "harness") {
       controls(msg.text);
       continue;
@@ -1907,6 +1936,7 @@ function act(a) {
     link_send(v, msg, a.$ === "Send" ? (out) => back(a, out) : undefined, said);
   }
   draw(a.$ === "Send");
+  return msgs.length > 0;
 }
 function click(ev) {
   const el = ev.target.closest("[data-act], [data-copy], [data-go], [data-usd]");
@@ -1942,7 +1972,12 @@ async function mic() {
     P.rec.stop();
     return;
   }
+  if (P.mic) {
+    return;
+  }
+  P.mic = true;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+  P.mic = false;
   if (stream === null) {
     toast("Unii can't use the microphone.");
     return;

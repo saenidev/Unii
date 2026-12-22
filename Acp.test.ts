@@ -484,3 +484,24 @@ test("pending steering allows mcp_list discovery but blocks MCP resource reads",
   expect(res.fail).toBe(true);
   expect(res.text).toContain("A correction is queued");
 });
+
+test("a resumed session takes over from a dead connection and from its own failed setup", async () => {
+  AskAI.ask = (_ask, on) => {
+    const [call, feed] = AskAI.tie(on, undefined, () => {}, () => feed.end({ ok:false, text:"stopped", left:[] }));
+    return call;
+  };
+  const session = await create();
+  const stuck = api.handle("session/prompt", { sessionId:session.id, prompt:[{type:"text",text:"long task"}] });
+  while (!session.chat?.call) await Bun.sleep(2);
+  const next = new Provider(() => {});
+  try {
+    await next.handle("session/resume", { sessionId:session.id, cwd });
+    expect(await stuck).toEqual({ stopReason:"cancelled" });
+    expect(api.sessions.has(session.id)).toBe(false);
+    const status = [{type:"text",text:"/unii status"}];
+    expect(await next.handle("session/prompt", { sessionId:session.id, prompt:status })).toEqual({ stopReason:"end_turn" });
+    // T3 resumes again on one connection when setting the model failed.
+    await next.handle("session/resume", { sessionId:session.id, cwd });
+    expect(await next.handle("session/prompt", { sessionId:session.id, prompt:status })).toEqual({ stopReason:"end_turn" });
+  } finally { await next.close(); }
+});

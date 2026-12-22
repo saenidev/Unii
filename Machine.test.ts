@@ -24,3 +24,29 @@ test("a shell's output is decoded whole: a char split over writes, a broken one 
   const broken = await Machine.shell(DIR, "printf 'ab\\303'", live);
   expect(broken.text).toStartWith("ab�\n(exit 0 in ");
 });
+
+test("an edit or write with a missing field, or of a file that is no UTF-8, changes nothing", async () => {
+  const dir = fs.mkdtempSync(os.tmpdir() + "/unii-machine-");
+  const run = (name: string, input: any) => Machine.run({ name, input, cwd: "." }, dir, new AbortController().signal);
+  const read = (name: string) => fs.readFileSync(dir + "/" + name);
+  try {
+    fs.writeFileSync(dir + "/a.txt", "one two");
+    const latin = Buffer.from([0x63, 0xe9, 0x0a, 0x78]);
+    fs.writeFileSync(dir + "/latin.txt", latin);
+    for (const [name, input] of [
+      ["edit", { edits: [{ path: "a.txt", old: "one" }] }],
+      ["edit", { edits: [{ path: "a.txt", old: "one", new: "1" }, { path: ["latin.txt"], old: "x", new: "y" }] }],
+      ["edit", { edits: [{ path: "latin.txt", old: "x", new: "y" }] }],
+      ["write", { path: "a.txt" }],
+    ] as const) {
+      expect((await run(name, input)).fail).toBe(true);
+    }
+    expect(read("a.txt").toString()).toBe("one two");
+    expect(read("latin.txt").equals(latin)).toBe(true);
+    expect((await run("edit", { edits: [{ path: "a.txt", old: "one", new: "" }] })).fail).toBe(false);
+    expect((await run("write", { path: "b.txt", content: "" })).fail).toBe(false);
+    expect([read("a.txt").toString(), read("b.txt").toString()]).toEqual([" two", ""]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

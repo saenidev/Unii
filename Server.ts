@@ -955,7 +955,15 @@ export namespace Chat {
     if (!fs.existsSync(file)) {
       return null;
     }
-    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    let saved;
+    try {
+      saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      // cut short by a crash: it only counts progress, and its messages are
+      // in the log, so it never keeps the chat from opening
+      console.error("skipped " + file + ": not JSON");
+      return null;
+    }
     chat.mem.hold[1] = saved.why === "paused" ? "paused" : null;
     return Chat.batch(chat, saved);
   }

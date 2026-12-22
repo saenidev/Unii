@@ -4,6 +4,7 @@ import * as os from "node:os";
 import { Disk } from "./Disk.ts";
 import * as Import from "./Import.ts";
 import { Memory } from "./Memory.ts";
+import { redact } from "./Privacy.ts";
 
 // a log's odd lines (no object, a null block, a date past JS's) are no
 // messages: the session keeps the rest, never fails the import
@@ -29,6 +30,17 @@ test("a ZIP64 export imports", async () => {
   const zip = zip64("export/conversations.json", new TextEncoder().encode(JSON.stringify(chats)));
   const sessions = await Import.import_export(zip);
   expect(sessions.map((s) => [s.app, s.where, s.heads.length])).toEqual([["Claude", 'chat "t"', 1]]);
+});
+
+// the log keeps a title redacted; its key must match the raw one's, or the
+// chat is imported again each time
+test("a chat titled like a credential keeps its key", () => {
+  const key = (title: string, text = (s: string) => s) => Import.import_key({ text: text('Claude chat "' + title + '", from 2026-10-01 00:00 (imported)'), date: "2026-10-01T00:00:00.000Z" });
+  const title = "API token: rotation guide";
+  expect(redact(title)).not.toBe(title);
+  expect(key(title)).toBe(key(title, redact));
+  // other keys, and so past imports, are as they were
+  expect(key("a, from b")).toBe('2026-10-01T00:00:00.000Z  chat "a, from b"');
 });
 
 // little-endian fields, each its width in bytes and its value

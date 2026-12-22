@@ -136,7 +136,10 @@ export namespace Machine {
           return Machine.read(file, Number(input.offset ?? 1), Number(input.limit ?? Infinity), Number(input.at ?? 0));
         }
         case "write": {
-          return Machine.write(file, String(input.path), String(input.content));
+          if (typeof input.path !== "string" || typeof input.content !== "string") {
+            return { text: "write needs a path and its content, as text. Nothing was written.", fail: true };
+          }
+          return Machine.write(file, input.path, input.content);
         }
         case "edit": {
           return Machine.edit(cwd, input.edits);
@@ -285,9 +288,16 @@ export namespace Machine {
     const list  = Array.isArray(edits) ? edits : [];
     const files = new Map<string, { shown: string; was: string; text: string }>();
     for (const [k, e] of list.entries()) {
-      const file  = path.resolve(cwd, String(e?.path));
+      if (typeof e?.path !== "string" || typeof e.new !== "string") {
+        return { text: "Edit " + (k + 1) + " needs a path and new, as text. No file was changed.", fail: true };
+      }
+      const file  = path.resolve(cwd, e.path);
       const known = files.get(file);
-      const was   = known?.was ?? (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+      const raw   = known === undefined && fs.existsSync(file) ? fs.readFileSync(file) : null;
+      const was   = known?.was ?? raw?.toString("utf8") ?? null;
+      if (raw !== null && !Buffer.from(was!).equals(raw)) {
+        return { text: "Edit " + (k + 1) + " (" + e.path + "): not UTF-8 text, so an edit would damage it. No file was changed.", fail: true };
+      }
       const text  = known?.text ?? was ?? "";
       const old   = String(e?.old ?? "");
       const count = old === "" ? 0 : text.split(old).length - 1;
@@ -295,7 +305,7 @@ export namespace Machine {
       if (why !== "") {
         return { text: "Edit " + (k + 1) + " (" + e?.path + "): " + why + ". No file was changed.", fail: true };
       }
-      files.set(file, { shown: known?.shown ?? String(e.path), was: was!, text: text.split(old).join(String(e.new)) });
+      files.set(file, { shown: known?.shown ?? e.path, was: was!, text: text.split(old).join(e.new) });
     }
     if (files.size === 0) {
       return { text: "edits is empty: give a list of {path, old, new}.", fail: true };

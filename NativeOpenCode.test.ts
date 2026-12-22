@@ -143,3 +143,31 @@ test("Go 2.x approvals use the tool name and path, and reject a different path",
   expect(f.approvals).toEqual([["read",{path:"/fixture/x",filePath:"/fixture/x"},"read","a"]]);
   expect(f.sent.slice(4).map(m=>m.result.outcome.optionId)).toEqual(["allow_once","reject_once"]);
 });
+
+test("Go 2.x goes on with a correction after a declined permission cancels the prompt, and names a plain decline",async()=>{
+  const options = ["allow_once","reject_once"].map(kind=>({kind,optionId:kind}));
+  const input = {command:"pwd"};
+  const bash = update({sessionUpdate:"tool_call_update",status:"in_progress",name:"bash",title:"bash",kind:"execute",toolCallId:"c",rawInput:input});
+  const ask = {method:"session/request_permission",id:0,params:{sessionId:"s",options,
+    toolCall:{toolCallId:"c",name:"bash",title:"pwd",kind:"execute",rawInput:input}}};
+  const cancelled = {id:4,result:{stopReason:"cancelled"}};
+  const steer = {text:"use the other file",imgs:[]};
+
+  const steered = fixture(...start,bash,ask,cancelled,chunk("two"),end(5));
+  steered.turn.permit = async()=>{steered.turn.inbox.pending.push(steer); return false;};
+  expect(await nativeOpenCode.run(steered.turn)).toBe("two");
+  expect(steered.sent[4].result.outcome.optionId).toBe("reject_once");
+  expect(steered.sent[5].params.prompt).toEqual([{type:"text",text:steer.text}]);
+  expect(steered.events.filter(e=>e.$==="Entry"&&e.kind==="user")).toHaveLength(1);
+  expect(steered.turn.inbox.pending).toEqual([]);
+
+  const declined = fixture(...start,bash,ask,cancelled);
+  declined.turn.permit = async()=>false;
+  await expect(nativeOpenCode.run(declined.turn)).rejects.toThrow("tool request was declined");
+
+  // A prompt cancelled for any other reason still fails, correction or not.
+  const other = fixture(...start,chunk("one"),cancelled);
+  other.turn.inbox.pending.push(steer);
+  await expect(nativeOpenCode.run(other.turn)).rejects.toThrow("before completing");
+  expect(other.turn.inbox.pending).toEqual([steer]);
+});

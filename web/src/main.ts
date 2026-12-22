@@ -78,6 +78,7 @@ const P = {
   guest : false,
   imgs  : [] as Blob[],
   rec   : null as MediaRecorder | null,
+  mic   : false, // the browser is asking for it
   shown : "",
   end   : true,
   stick : true,
@@ -298,7 +299,10 @@ function submit(): void {
     }
     return;
   }
-  act({ $: "Send", text, images: P.imgs });
+  // what is not sent stays (an unknown /word)
+  if (!act({ $: "Send", text, images: P.imgs })) {
+    return;
+  }
   pics([]);
   BOX.value = "";
   BOX.dispatchEvent(new Event("input"));
@@ -369,15 +373,18 @@ function controls(text: string) {
   });
 }
 
-function act(a: View.Act): void {
+// whether it sent anything
+function act(a: View.Act): boolean {
   const said = a.$ === "Send" ? a.text.trim() : "";
   P.end = P.end || a.$ === "Send";
   P.rows = true;
-  for (const msg of View.view_act(v, a)) {
+  const msgs = View.view_act(v, a);
+  for (const msg of msgs) {
     if (msg.$ === "harness") { controls(msg.text); continue; }
     View.link_send(v, msg, a.$ === "Send" ? (out) => back(a, out) : undefined, said);
   }
   draw(a.$ === "Send");
+  return msgs.length > 0;
 }
 
 // a click on a View.Act, a Copy button, a page (go) or credit to buy
@@ -426,7 +433,12 @@ async function mic(): Promise<void> {
     P.rec.stop();
     return;
   }
+  if (P.mic) {
+    return;
+  }
+  P.mic = true;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+  P.mic = false;
   if (stream === null) {
     toast("Unii can't use the microphone.");
     return;

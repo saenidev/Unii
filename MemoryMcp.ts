@@ -5,7 +5,7 @@ import { z } from "zod";
 import { RE2JS } from "re2js";
 import { saveNote, writeMemory, validateNote } from "./Note.ts";
 import { parseEdit, projectKey } from "./MemoryRules.ts";
-import { AccountReader } from "./MemoryReader.ts";
+import { AccountReader, InputError } from "./MemoryReader.ts";
 import type { Snapshot } from "./MemoryReader.ts";
 export { Snapshot, readAccount } from "./MemoryReader.ts";
 
@@ -37,12 +37,17 @@ export function memoryTools(source: { home: string; account: string } | Forward,
   }
   let lastRegex: RE2JS | undefined;
   function recall(pattern: string) {
-    if (lastRegex?.pattern() !== pattern) lastRegex = RE2JS.compile(pattern, RE2JS.CASE_INSENSITIVE);
-    return lastRegex;
+    try {
+      if (lastRegex?.pattern() !== pattern) lastRegex = RE2JS.compile(pattern, RE2JS.CASE_INSENSITIVE);
+      return lastRegex;
+    } catch (e) { throw new InputError((e as Error).message + ". RE2 has no lookahead, lookbehind or backreferences."); }
   }
   function use(fn: (view: Snapshot) => unknown) {
     try { return text(reader!.read(fn)); }
-    catch { return { ...text({ error: "Account or memory block unavailable. Refresh with uniichat_wake." }), isError: true }; }
+    catch (e) {
+      const error = e instanceof InputError ? e.message : "Account or memory block unavailable. Refresh with uniichat_wake.";
+      return { ...text({ error }), isError: true };
+    }
   }
   register("uniichat_wake", {
     description: "Bounded overview of this Unii account. Each id+n covers n original messages. A null summary is pending.",

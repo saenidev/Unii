@@ -714,6 +714,19 @@ export class Provider {
     });
   }
   sessions = new Map<string, Session>();
+  // Which connection holds each session. After a drop, T3 can be back before
+  // this host notices that the old connection died.
+  private static readonly holders = new Map<string, Provider>();
+  private async release(id: string) {
+    const key = this.account + "\n" + id;
+    const holder = Provider.holders.get(key);
+    const held = holder?.sessions.get(id);
+    if (held && (holder !== this || !held.active)) {
+      await held.close();
+      holder!.sessions.delete(id);
+    }
+    Provider.holders.set(key, this);
+  }
   screens = new Map<string, (out: Out) => void>();
   pending = new Map<string, (allow: boolean) => void>();
   private owners = new Map<string,string>();
@@ -726,6 +739,7 @@ export class Provider {
     for (const done of this.pending.values()) done(false);
     await Promise.allSettled([...this.sessions.values()].map(s => s.close()));
     this.sessions.clear();
+    for (const [key, holder] of Provider.holders) if (holder === this) Provider.holders.delete(key);
   }
 
   // The ACP launcher runs in the user's GUI context. This private message
@@ -812,6 +826,8 @@ export class Provider {
       const id = method === "session/new" ? crypto.randomUUID() : p.sessionId;
       if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw Error("Invalid session ID.");
       if (!path.isAbsolute(p.cwd)) throw Error("ACP requires an absolute project directory.");
+      if (method === "session/resume") await this.release(id);
+      else Provider.holders.set(this.account + "\n" + id, this);
       const session = new Session(id, p.cwd, this, p.mcpServers ?? [], p._meta?.uniiRemote === true, p._meta?.uniiHome, p._meta?.uniiMac, p._meta?.uniiClientTools === true, p._meta?.uniiMcpV2 === true);
       session.backgroundCommands = session.remote && session.clientTools && p._meta?.uniiBackgroundCommands === true;
       if (session.remote && session.clientTools && session.mac && Array.isArray(p._meta?.uniiNativeV1))
@@ -903,7 +919,11 @@ export class Provider {
       case "session/prompt": return s.prompt(p.prompt);
       case "_session/steer": return s.steer(p.message, p.images);
       case "session/cancel": s.cancel(); return {};
-      case "session/close": await s.close(); this.sessions.delete(s.id); return {};
+      case "session/close":
+        await s.close();
+        this.sessions.delete(s.id);
+        Provider.holders.delete(this.account + "\n" + s.id);
+        return {};
       default: throw Object.assign(Error("Unknown method " + method), { code: -32601 });
     }
   }

@@ -158,3 +158,29 @@ test("one session the host refuses neither redials nor blocks the others", async
     }
   } finally { link.close(); }
 });
+
+test("a silent host's last job rows are shown before the reconnect", async () => {
+  const out:any[] = [];
+  let connections = 0;
+  const link = new Continuity(async receive => {
+    const hop = ++connections;
+    return {
+      close() { receive({method:"session/update",params:{sessionId:"s",update:{toolCallId:"job"+hop,status:"failed"}}}); },
+      send(m) {
+        if (hop === 1 && typeof m.id === "string") return;
+        if (m.method === "initialize") receive({id:m.id,result:{protocolVersion:1}});
+        if (m.method === "session/new" || m.method === "session/resume") receive({id:m.id,result:{sessionId:"s",configOptions:[]}});
+      },
+    };
+  },m=>out.push(m),1,5,10);
+  try {
+    await link.start();
+    link.input({id:1,method:"initialize",params:{}});
+    link.input({id:2,method:"session/new",params:{cwd:"/test"}});
+    link.input({id:3,method:"session/prompt",params:{sessionId:"s",prompt:[]}});
+    await Bun.sleep(60);
+    expect(connections).toBe(2);
+    expect(out.filter(m=>m.params?.update?.toolCallId==="job1")).toHaveLength(1);
+    expect(out.filter(m=>m.id===3)).toHaveLength(1);
+  } finally { link.close(); }
+});

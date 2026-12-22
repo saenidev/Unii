@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,6 +8,8 @@ import { validateNote } from "./Note.ts";
 const dir = process.env.UNII_DIR = fs.mkdtempSync(join(tmpdir(), "unii-durable-"));
 const { Disk } = await import("./Disk.ts");
 const { Memory } = await import("./Memory.ts");
+const { AskAI } = await import("./AskAI.ts");
+const { focusBlock, snapshot } = await import("./MemoryFocus.ts");
 afterAll(async () => {
   await Disk.synced();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -75,4 +77,112 @@ test("credentials are masked before pagination, summarization and agent persiste
     expect(body).not.toContain(password);
   }
   Memory.stop(mem);
+});
+
+// A full disk: writes of lines holding `part` stop halfway and throw.
+function full(part: string) {
+  const real = fs.writeFileSync;
+  return spyOn(fs, "writeFileSync").mockImplementation(((file: any, data: any, ...rest: any[]) => {
+    if (typeof file !== "number" || !String(data).includes(part)) return real(file, data, ...rest);
+    fs.writeSync(file, String(data).slice(0, String(data).length / 2));
+    throw Object.assign(Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  }) as any);
+}
+const quiet = (name: string) => {
+  const mem = Memory.load(join(dir, name), () => { throw Error("no model"); });
+  Memory.stop(mem);
+  return mem;
+};
+const log = (name: string, stream = "main") => {
+  const folder = join(dir, name, stream);
+  return fs.readdirSync(folder).map(file => join(folder, file));
+};
+
+test("a summary the disk refuses is written later, never paid for twice", async () => {
+  const [ask, error] = [AskAI.ask, console.error];
+  let calls = 0;
+  AskAI.ask = (() => ({ done: Promise.resolve({ ok: true, text: "line " + ++calls }), stop() {} })) as any;
+  console.error = () => {};
+  const spy = full('{"l":');
+  try {
+    const mem = Memory.load(join(dir, "full"), () => ({}) as never);
+    Memory.push(mem, [{ kind: "user", text: "x".repeat(900) }]);
+    await Bun.sleep(300);
+    expect(calls).toBe(1);
+    expect(log("full", "tree").map(file => fs.statSync(file).size)).toEqual([0]);
+    spy.mockRestore();
+    for (let k = 0; k < 100 && mem.busy.size; k++) await Bun.sleep(50);
+    expect(Memory.node(mem, { l: 0, i: 0 })).toBe("line 1");
+    expect(calls).toBe(1);
+    // A stop ends the wait, and nothing is written after it.
+    const again = full('{"l":');
+    Memory.push(mem, [{ kind: "user", text: "y".repeat(900) }]);
+    await Bun.sleep(50);
+    Memory.stop(mem);
+    again.mockRestore();
+    for (let k = 0; k < 20 && mem.busy.size; k++) await Bun.sleep(50);
+    expect(mem.busy.size).toBe(0);
+    expect(Memory.node(mem, { l: 0, i: 1 })).toBeNull();
+    Memory.stop(mem);
+  } finally {
+    spy.mockRestore();
+    [AskAI.ask, console.error] = [ask, error];
+  }
+});
+
+test("a message the disk cut short leaves nothing for the next one to join", () => {
+  const mem = quiet("torn");
+  Memory.push(mem, [{ kind: "user", text: "first" }]);
+  const before = fs.readFileSync(log("torn")[0]);
+  const spy = full("second");
+  try { expect(() => Memory.push(mem, [{ kind: "user", text: "second" }])).toThrow("ENOSPC"); }
+  finally { spy.mockRestore(); }
+  expect(fs.readFileSync(log("torn")[0])).toEqual(before);
+  Memory.push(mem, [{ kind: "user", text: "third" }]);
+  Memory.stop(mem);
+  fs.rmSync(join(dir, "torn", "main.index"));
+  const again = quiet("torn");
+  expect([0, 1].map(i => Memory.message(again, i)?.text)).toEqual(["first", "third"]);
+});
+
+test("a log shorter than its saved position opens, indexed anew", () => {
+  const mem = quiet("short");
+  Memory.push(mem, [{ kind: "user", text: "one" }, { kind: "user", text: "two" }]);
+  Memory.save(mem);
+  const [file] = log("short");
+  fs.truncateSync(file, fs.statSync(file).size - 20);
+  const error = console.error;
+  console.error = () => {};
+  try {
+    const again = quiet("short");
+    expect([again.count, Memory.message(again, 0)?.text]).toEqual([1, "one"]);
+    Memory.push(again, [{ kind: "user", text: "three" }]);
+    Memory.stop(again);
+    const last = quiet("short");
+    expect([last.count, Memory.message(last, 1)?.text]).toEqual([2, "three"]);
+  } finally { console.error = error; }
+});
+
+test("a message lost before this fix costs only itself", async () => {
+  const mem = quiet("hole");
+  Memory.push(mem, [{ kind: "user", text: "Traefik ends TLS here" }]);
+  fs.appendFileSync(log("hole")[0], '{"kind":"user","text":"cut sho');
+  Memory.push(mem, [{ kind: "user", text: "joined to it" }, { kind: "user", text: "Traefik restarts on Sunday" }]);
+  await Memory.manage(mem, { action: "pin", id: 1 });
+  await Memory.manage(mem, { action: "correct", id: 1, text: "corrected" });
+  Memory.stop(mem);
+  fs.rmSync(join(dir, "hole", "main.index"));
+  const error = console.error;
+  console.error = () => {};
+  try {
+    const again = quiet("hole");
+    expect([again.count, Memory.message(again, 1)]).toEqual([3, null]);
+    expect(Memory.whole(again, 0)).toBe(0);
+    expect(JSON.stringify(focusBlock(again, "Traefik restarts Sunday", {}))).toContain("on Sunday");
+    expect(snapshot(again).find("Traefik", 5).hits.map(h => h.id).sort()).toEqual([0, 2]);
+    const out = JSON.parse([...Memory.dump(again, {})].join(""));
+    expect(out.messages.map((m: any) => m.id)).toEqual([0, 2]);
+    expect([...Memory.page(again)].join("")).toContain("on Sunday");
+    Memory.stop(again);
+  } finally { console.error = error; }
 });

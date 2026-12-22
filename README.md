@@ -91,7 +91,7 @@ In this example, the assistant can open the summary for messages 0–7, follow t
 Use IDs from your own recall results. [All controls and their limits →](HARNESS.md)
 
 > [!IMPORTANT]
-> **One account shares history across projects.** Use separate accounts for work that must stay separate. Forgetting is reversible and leaves the original on disk. Protect `~/.unii`, backups, and sign-in links. Only connect trusted clients. Selected context goes to your configured model providers. [Terminal update checks and opt-out](docs/configuration.md#the-unii-terminal)
+> **One account shares history across projects.** Use separate accounts for work that must stay separate. Forgetting is reversible and leaves the original on disk. Protect `~/.unii`, backups, and sign-in links. Only connect trusted clients. Selected context goes to your configured model providers. [The terminal and its updates](docs/configuration.md#the-unii-terminal)
 
 ## Development
 

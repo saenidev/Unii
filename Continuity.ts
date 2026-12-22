@@ -114,13 +114,16 @@ export class Continuity {
 
   private lost(n: number) {
     if (n !== this.next || this.closed) return;
+    // Closing ends the jobs it ran. Show those rows before this generation's
+    // events are dropped, or T3 keeps them running.
+    const old = this.channel;
+    this.channel = undefined;
+    old?.close();
+    if (n !== this.next) return;
     this.next++;
     this.clearTimers();
     this.ready = false;
-    const old = this.channel;
-    this.channel = undefined;
     for (const done of this.internal.values()) done();
-    old?.close();
     for (const [id, request] of this.sent) {
       if (safe.has(request.method!) && this.failures < 2) this.enqueue(request);
       else if (safe.has(request.method!)) this.error(id, "Unii did not acknowledge session setup. Check the account host.");

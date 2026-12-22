@@ -221,6 +221,55 @@ test("a rate limit's retries say BUSY; the vendor's words go to the log", () => 
   expect(logged).toEqual([SHARE.model + ": HTTP 429: " + LIMIT + ": its requests ask again", SHARE.model + ": none asks again"]);
 }));
 
+// a call to a vendor giving `replies` in turn, then answering: its end,
+// what it told the user while it ran, how many requests it sent
+async function told(replies: Response[], ask: object = {}) {
+  let sent = 0;
+  const minds: string[] = [];
+  globalThis.fetch = (async (url: string, init: any) => replies[sent++] ?? vendor(url, init)) as any;
+  const on = (ev: any) => ev.kind === "mind" && minds.push(ev.text);
+  const end = await AskAI.ask({ ...SHARE, blocks: [{ text: "hi", mark: true }], ...ask }, on).done;
+  return { end, minds, sent };
+}
+
+function busy(message: string, after?: number, status = 429): Response {
+  return Response.json({ error: { message } }, { status, headers: after === undefined ? {} : { "retry-after": String(after) } });
+}
+
+test("a usage limit or a long retry-after ends the call at once; a short one is waited out", () => fast(async () => {
+  const FULL = "the AI service reached a usage limit";
+  const USED = "Usage limit reached for private-account";
+  const ends: Array<[Response, string]> = [
+    [busy(USED, 86400), FULL], [busy(USED), FULL], [busy(LIMIT, 3600), FULL], [busy("down for maintenance", 3600, 503), BUSY]];
+  for (const [reply, text] of ends) {
+    expect(await told([reply])).toEqual({ end: { ok: false, text, left: [], stop: "down" }, minds: [], sent: 1 });
+  }
+  const { assess } = await import("./Health.ts");
+  const { Pick } = await import("./Pick.ts");
+  const state = () => assess(SHARE, Pick.model("claude-api", "opus-5.6")!, { state: "listed" }).state;
+  await told([busy(USED)]);
+  expect(state()).toBe("quota");
+  // a vendor naming a near time is asked again, whatever it calls the limit
+  const { end, minds, sent } = await told([busy(LIMIT, 60), busy(USED, 5), busy(LIMIT)]);
+  expect(end.ok).toBe(true);
+  expect(minds).toEqual([60, 5, 8].map((s) => "The AI service is busy: asking again in " + s + " s."));
+  expect(sent).toBe(4);
+  expect(state()).toBe("listed");
+  // a summary is asked again later, never given up
+  expect(await told([busy(USED, 86400)], { patient: true })).toMatchObject({ end: { ok: true }, sent: 2 });
+}));
+
+test("an OpenAI rate limit inside the stream is asked again, a rejected prompt is not", () => fast(async () => {
+  config.KEYS.openai = "test";
+  const ask = { vendor: "openai-api", model: "gpt-6-luna" };
+  const event = (ev: object) => new Response("data: " + JSON.stringify(ev) + "\n\n");
+  const failed = (code: string) => event({ type: "response.failed", response: { status: "failed", output: [], error: { code, message: "private" } } });
+  const done = event({ type: "response.completed", response: { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "yes" }] }] } });
+  const limit = event({ type: "error", code: "rate_limit_exceeded", message: "private" });
+  expect(await told([failed("rate_limit_exceeded"), limit, failed("server_error"), done], ask)).toMatchObject({ end: { ok: true, text: "yes" }, sent: 4 });
+  expect(await told([failed("invalid_prompt")], ask)).toMatchObject({ end: { ok: false, stop: "fail" }, sent: 1 });
+}));
+
 // two imports at a rate-limited model, one running 4 requests, the other
 // 1: each asks again by one request at a time, its others waiting on it,
 // so past the first refusals both get the same tries at the limit

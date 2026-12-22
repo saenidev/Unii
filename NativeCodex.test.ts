@@ -69,7 +69,7 @@ test("native Codex keeps one ephemeral workspace and bills the change in cumulat
   expect(h.sent[3].params.config).toEqual({
     plugins: { [plugin]: { enabled: false } },
     mcp_servers: { uniichat: { enabled: false }, personal: { enabled: false },
-      unii: { url: config.server, required: true, default_tools_approval_mode: "approve" } },
+      unii: { url: config.server, required: true, default_tools_approval_mode: "approve", tool_timeout_sec: 604800 } },
   });
   expect(h.sent[4].params.input).toEqual([{ type: "text", text: "first prompt", text_elements: [] },
     { type: "image", url: "data:image/png;base64,eA==" }]);

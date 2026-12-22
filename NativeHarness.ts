@@ -93,15 +93,18 @@ export class NativeHarness {
     if (!h) return;
     h.active.binding = undefined;
     h.proxy.stop(true);
-    if (h.proc.exitCode !== null) return;
-    // The CLI may have a shell, plugins and tool subprocesses of its own.
+    // The CLI may have a shell, plugins and tool subprocesses of its own,
+    // which can outlive it.
     const end = (signal: "SIGTERM" | "SIGKILL") => {
       try { process.kill(-h.proc.pid,signal); }
       catch { if (h.proc.exitCode === null) h.proc.kill(signal); }
     };
     end("SIGTERM");
     const force = setTimeout(()=>end("SIGKILL"),2000);
-    void h.proc.exited.finally(()=>clearTimeout(force));
+    void h.proc.exited.finally(()=>{
+      try { process.kill(-h.proc.pid,0); }
+      catch { clearTimeout(force); }
+    });
   }
 
   async run(ask: Ask, driver: NativeDriver, inbox: Inbox, signal: AbortSignal,
@@ -159,6 +162,7 @@ export class NativeHarness {
       // Wait one event-loop tick for a final buffered frame. Descendants may
       // still hold stdout open after the CLI has exited.
       void h.proc.exited.then(code => {
+        if (this.host === h) this.close();
         if (!done) drain = setImmediate(() => aborted.reject(Error("Native CLI exited during the turn (" + code + ").")));
       }, error => { if (!done) aborted.reject(error); });
       const run = driver.run({...h.config, ask:{...ask,server:h.config.server}, lines:h.lines, state:h.state,

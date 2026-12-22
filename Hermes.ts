@@ -107,6 +107,8 @@ async function runClaude(ask: Ask, frame: object, settings: string, names: Map<s
       }
     }
     const boundary = calls.length && code === 1 && result.subtype === "error_max_turns";
+    if (!boundary && ["max_tokens","refusal"].includes(result.stop_reason))
+      throw Error("Claude Code stopped early (" + result.stop_reason + ").");
     if (!boundary && (code || result.is_error || !result.result?.trim()))
       throw Error("Claude Code call failed (" + (result.subtype ?? "exit "+code) + "). Check unii health.");
     if (!calls.length && /^\s*<(?:tool_call|invoke)\b/.test(result.result))

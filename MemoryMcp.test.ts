@@ -9,6 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 const home = process.env.UNII_DIR = fs.mkdtempSync(join(os.tmpdir(), "unii-reader-"));
 const { Memory } = await import("./Memory.ts");
 const { memoryServer } = await import("./MemoryMcp.ts");
+const { AccountReader } = await import("./MemoryReader.ts");
 
 test("MCP reads exact past text without loading a chat, starting a turn, or exposing other accounts", async () => {
   const db = new Database(join(home, "cloud.db"), { create: true });
@@ -54,6 +55,33 @@ test("MCP reads exact past text without loading a chat, starting a turn, or expo
     expect((await call("zoom",{id:1,at:6000})).text).toContain("end-of-page");
     expect((await call("zoom",{id:4})).error).toBeDefined();
     expect((await call("zoom",{id:1,n:2})).error).toBeDefined();
+    // The request is at fault, so it says how. The account is fine.
+    expect((await call("zoom",{id:1,n:2})).error).toStartWith("No block 1+2. n must be a power of 2");
+    expect((await call("zoom",{id:0,n:3})).error).toStartWith("No block 0+3.");
+    expect((await call("find",{words:"???"})).error).toBe("Supply at least one search term.");
+    for (const pattern of ["(?=needle)", "(?<!a)b", "("]) {
+      const { error } = await call("recall",{pattern});
+      expect(error).toContain("error parsing regexp");
+      expect(error).toContain("no lookahead");
+    }
     expect(inventory()).toEqual(before);
   } finally { await client.close(); await server.close(); }
+});
+
+test("a bad request keeps the search index, a broken account drops it", () => {
+  const reader = new AccountReader(home, "first@test.invalid");
+  const scope = () => (reader as any).scope;
+  reader.read(s => s.find("needle", 1));
+  const kept = scope();
+  expect(() => reader.read(s => s.zoom(1, 2, 0))).toThrow("No block 1+2");
+  expect(() => reader.read(s => s.find("???", 1))).toThrow("at least one search term");
+  expect(scope()).toBe(kept);
+  expect(() => reader.read(() => { throw Error("Index changed during read"); })).toThrow();
+  expect(scope()).toBeUndefined();
+});
+
+test("no binary loads .env or bunfig.toml from the folder it starts in", () => {
+  const builds = fs.readFileSync(join(import.meta.dir, "scripts/build-memory.ts"), "utf8").match(/bun build --compile.*/g)!;
+  expect(builds).toHaveLength(3);
+  for (const line of builds) expect(line).toMatch(/--no-compile-autoload-dotenv --no-compile-autoload-bunfig /);
 });

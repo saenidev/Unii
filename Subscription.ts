@@ -12,6 +12,10 @@ import { antigravityTokens, providerTokens, type Totals } from "./Usage.ts";
 
 type Emit = (event: Event) => void;
 
+// CLIs drop a quiet MCP call after minutes. A command or an approval can
+// take far longer, and Stop still ends either at once.
+export const TOOL_SECONDS = 7 * 86400;
+
 export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?: (sample: Totals) => void, inbox?: Inbox): Promise<string> {
   if (ask.bill) throw Error("Subscription models are for self-hosted chats only.");
   stop.throwIfAborted();
@@ -30,7 +34,7 @@ export async function subscription(ask: Ask, on: Emit, stop: AbortSignal, usage?
         "-c", "features.shell_snapshot=false", "-c", "features.multi_agent=false",
         "-c", "features.skip_host_skill_discovery=true", "-c", "model_reasoning_effort=" + JSON.stringify(ask.effort)];
       if (ask.server) {
-        config.push("-c", 'mcp_servers.unii={url=' + JSON.stringify(ask.server) + ',required=true,default_tools_approval_mode="approve"}');
+        config.push("-c", 'mcp_servers.unii={url=' + JSON.stringify(ask.server) + ',required=true,default_tools_approval_mode="approve",tool_timeout_sec=' + TOOL_SECONDS + '}');
       }
       const live = ask.liveSteering && process.env.UNII_MANAGED_HOST === "1" && liveCommand(config);
       if (live && inbox && ask.warm && process.env.UNII_WARM_CODEX !== "0")

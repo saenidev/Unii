@@ -1,5 +1,6 @@
 import type { Say } from "./AskAI.ts";
 import type { NativeDriver, NativeTurn } from "./NativeProtocol.ts";
+import { TOOL_SECONDS } from "./Subscription.ts";
 
 const workspace = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"];
 
@@ -74,7 +75,7 @@ export const nativeClaude: NativeDriver = {
     // once, before sending the first prompt to this process.
     if (state.connected) await start();
     else await turn.send({ type: "control_request", request_id: id, request: {
-      subtype: "mcp_set_servers", servers: { unii: { type: "http", url: turn.server } },
+      subtype: "mcp_set_servers", servers: { unii: { type: "http", url: turn.server, timeout: TOOL_SECONDS * 1000 } },
     } });
     let pending = "", answer = "", used = 0, output = 0;
     let active = false;

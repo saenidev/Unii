@@ -452,3 +452,26 @@ test("OpenAI wire preserves block order, cache breakpoints, and tool schemas wit
   expect(body.prompt_cache_options).toBeUndefined();
   expect(body.tools[0]).toEqual({ type: "function", name: "mcp_list", description: "Inspect server", parameters: tools[0].schema });
 });
+
+test("managed Codex lets a quiet Unii tool or approval outlast its default tool timeout", async () => {
+  const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { subscription } = await import("./Subscription.ts");
+  const dir = mkdtempSync("/tmp/unii-fake-codex-"), path = process.env.PATH;
+  // The fake answers with its own arguments.
+  writeFileSync(dir + "/codex", "#!" + process.execPath + `
+    const text = JSON.stringify(process.argv.slice(2));
+    console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text}}));
+    console.log(JSON.stringify({type:"turn.completed"}));
+  `);
+  chmodSync(dir + "/codex", 0o700);
+  process.env.PATH = dir + ":" + path;
+  try {
+    const args = JSON.parse(await subscription({ ...ask, ...pick }, () => {}, new AbortController().signal));
+    const unii = args.find((arg: string) => arg.startsWith("mcp_servers.unii="));
+    expect((Bun.TOML.parse("unii=" + unii.slice(17)) as any).unii).toEqual({ url: ask.server, required: true,
+      default_tools_approval_mode: "approve", tool_timeout_sec: 604800 });
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

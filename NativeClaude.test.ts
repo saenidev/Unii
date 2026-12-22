@@ -61,7 +61,7 @@ test("Claude connects once, streams public text and meters only this turn across
   expect(await nativeClaude.run(turn)).toBe("done");
   expect(await nativeClaude.run({ ...turn, text: "delta", ask: { ...turn.ask, imgs: [] } })).toBe("two");
   expect(sent.map(m => m.type)).toEqual(["control_request", "user", "user"]);
-  expect(sent[0].request).toEqual({ subtype: "mcp_set_servers", servers: { unii: { type: "http", url: config.server } } });
+  expect(sent[0].request).toEqual({ subtype: "mcp_set_servers", servers: { unii: { type: "http", url: config.server, timeout: 604800000 } } });
   expect(sent[1].message.content).toEqual([{ type: "text", text: turn.text },
     { type: "image", source: { type: "base64", media_type: image.type, data: image.data } }]);
   expect(sent[2].message.content).toEqual([{ type: "text", text: "delta" }]);

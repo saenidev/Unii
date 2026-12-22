@@ -25,7 +25,8 @@
 // (`busy`, `down`) goes to the log; the user reads only that the AI
 // service is busy, as the call's end, each retry's thought and where a
 // call is cut (a vendor's errors speak of the server's account, not the
-// user's). A stop ends the call at once; a paid one's
+// user's), or that its usage limit is reached: that, or a retry-after
+// past LONG, ends the call with no retry. A stop ends the call at once; a paid one's
 // request is read on to its end, out of sight, and billed whole (a
 // stream cut short is billed what it read: Agent.used), a free one's is
 // cut. A paid request is booked first (worst, Bill: AskAI.ts), then takes
@@ -92,6 +93,7 @@ export type Step = {
   stop    : "done" | "tools" | "again" | "busy" | "down" | "lost" | "fail";
   why     : string;
   note    : string;
+  limit?  : boolean; // down at a usage limit
 };
 
 export type Emit = (kind: Kind, text: string, fresh?: boolean) => void;
@@ -124,6 +126,10 @@ export const TRIES = 8;
 
 // what a call the vendor never answered says
 const BUSY  = "the AI service is busy or unavailable right now";
+const LIMIT = "the AI service reached a usage limit";
+
+// the longest retry-after a call waits out, in seconds
+const LONG  = 90;
 
 // the most tokens a model reads an image as (scaled to 1568 px at most),
 // and a web search's results are booked as (0.1k to 8k)
@@ -220,7 +226,7 @@ export namespace Agent {
         on({ $: "Entry", ...entry });
       }
       if (step.stop === "down" || step.stop === "lost" || step.stop === "fail") {
-        end.text ||= step.stop === "down" ? BUSY : step.why;
+        end.text ||= step.stop === "down" ? (step.limit ? LIMIT : BUSY) : step.why;
         end.stop = step.stop;
         return;
       }
@@ -287,7 +293,11 @@ export namespace Agent {
         if (got === null) {
           return Agent.fail("stopped", seen);
         }
-        const { res, step } = got;
+        const { res } = got;
+        const after = Number(res?.headers.get("retry-after") ?? "");
+        const limit = /usage limit|quota cooldown|insufficient_quota/i.test(got.step.why);
+        const over = got.step.stop === "busy" && (after > LONG || (limit && !(after > 0)));
+        const step: Step = over ? { ...got.step, stop: "down", limit: limit || res?.status === 429 } : got.step;
         if (step.stop === "down") {
           console.error(model + ": " + redact(step.why).slice(0, 300));
         }
@@ -301,7 +311,6 @@ export namespace Agent {
           Agent.hold(model, own, step.why);
           asking = true;
         }
-        const after = Number(res?.headers.get("retry-after") ?? "");
         const wait = after > 0 ? after : 2 ** k;
         run.on({ $: "Entry", kind: "mind", text: "The AI service is busy: asking again in " + wait + " s." });
         await Machine.nap(wait * 1000, signal);

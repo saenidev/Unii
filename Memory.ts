@@ -266,7 +266,9 @@ export namespace Memory {
   // index made anew); answers how far
   export function index(mem: Memory, stream: Stream, from: End): End {
     const file = mem.dir + "/" + stream + ".index";
-    let end: End = fs.existsSync(file) ? from : [0, 0];
+    // a log that ends before `from` (cut short, or put back older): all
+    const size = fs.statSync(Memory.path(mem, stream, from[0]), { throwIfNoEntry: false })?.size ?? 0;
+    let end: End = fs.existsSync(file) && from[1] <= size ? from : [0, 0];
     fs.mkdirSync(mem.dir + "/" + stream, { recursive: true });
     const fd = fs.openSync(file, end[0] === 0 ? "w+" : "r+");
     const days = fs.readdirSync(mem.dir + "/" + stream).map((f) => Date.parse(f.slice(0, 10)) / DAY);
@@ -378,12 +380,18 @@ export namespace Memory {
     mem.ends[stream] = [day, at];
   }
 
-  // where they start; flushed soon (Disk.ts)
+  // where they start; flushed soon (Disk.ts). A write cut short (a full
+  // disk) is taken back, or the next line would join what it left
   export function append(file: string, lines: string[]): number {
     const fd = fs.openSync(file, "a");
     try {
       const at = fs.fstatSync(fd).size;
-      fs.writeFileSync(fd, lines.map((line) => line + "\n").join(""));
+      try {
+        fs.writeFileSync(fd, lines.map((line) => line + "\n").join(""));
+      } catch (err) {
+        fs.ftruncateSync(fd, at);
+        throw err;
+      }
       return at;
     } finally {
       fs.closeSync(fd);
@@ -463,7 +471,8 @@ export namespace Memory {
     let [k, size, pics] = [mem.count, 0, 0];
     for (; k > from; k--) {
       if (visible && !visible(k - 1)) continue;
-      const root = Memory.message(mem, k - 1)!;
+      const root = Memory.message(mem, k - 1);
+      if (root === null) continue;
       size += root.size;
       pics += root.images?.length ?? 0;
       if (k < mem.count && (size > HIGH || pics > PICS)) {
@@ -810,7 +819,21 @@ export namespace Memory {
       console.error("compactor: node " + l + "/" + i + ": " + (end.ok ? "an empty line" : end.text) + "; clipped");
     }
     const line = lines.length === 0 ? Memory.cut(Memory.flat(text)) : lines.reduce((a, b) => (Memory.bytes(b) < Memory.bytes(a) ? b : a));
-    Memory.store(mem, [{ l, i, text: line }]);
+    // paid for: a write that fails (a full disk) is tried again, not the call
+    for (let wait = 1000; ; wait = Math.min(2 * wait, 60000)) {
+      try {
+        return Memory.store(mem, [{ l, i, text: line }]);
+      } catch (err: any) {
+        const end = Date.now() + wait;
+        while (!mem.done && !Memory.built(mem, l, i) && Date.now() < end) {
+          await Bun.sleep(250);
+        }
+        if (mem.done || Memory.built(mem, l, i)) {
+          throw err;
+        }
+        console.error("compactor: node " + l + "/" + i + ": not written, trying again: " + (err?.message ?? err));
+      }
+    }
   }
 
   // what node (l,i)'s summary serves: an import, or the chat
@@ -1142,10 +1165,14 @@ ${Memory.cut(line)}| ← LIMIT`;
     let sep = "\n";
     yield '{"account": ' + JSON.stringify(account) + ',\n"messages": [';
     for (let i = 0; i < mem.count; i++) {
-      const { kind, text, date, images, more, thread } = Memory.message(mem, i)!;
-      yield (i === 0 ? "\n" : ",\n") + JSON.stringify({ id: i, kind, text, date, images, more, thread });
+      const root = Memory.message(mem, i);
+      if (root === null) continue;
+      const { kind, text, date, images, more, thread } = root;
+      yield sep + JSON.stringify({ id: i, kind, text, date, images, more, thread });
+      sep = ",\n";
     }
     yield '],\n"summaries": [';
+    sep = "\n";
     for (const l of Memory.levels(mem)) {
       for (const [part, text] of Memory.level(mem, l)) {
         yield sep + JSON.stringify({ id: Memory.span(part)[0], n: 2 ** l, text });
@@ -1184,7 +1211,7 @@ ${Memory.cut(line)}| ← LIMIT`;
   export function* page(mem: Memory): Generator<string> {
     const esc  = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
     const item = (head: string[], text: string) => "<h4>" + esc(head.join(" · ")) + "</h4><pre>" + esc(text) + "</pre>";
-    const date = (id: number) => new Date(Memory.message(mem, id)!.date).toLocaleString("sv-SE");
+    const date = (id: number) => Memory.date(mem, id);
     const when = (a: number, b: number) => date(a) + (a === b ? "" : " – " + date(b));
     const node = (part: Part, text: string) => {
       const [a, b] = Memory.span(part);
@@ -1205,7 +1232,8 @@ h4 { margin: .8em 0 .2em; color: #888; font-weight: normal; } pre { margin: 0; w
     yield mem.view.parts.map((part) => node(part, Memory.text(mem, part))).join("");
     yield '</section>\n<section id="ROOT">';
     for (let i = 0; i < mem.count; i++) {
-      const r = Memory.message(mem, i)!;
+      const r = Memory.message(mem, i);
+      if (r === null) continue;
       yield item(["ROOT #" + i, when(i, i), r.kind, r.size + " B"], r.text);
     }
     for (const l of levels) {

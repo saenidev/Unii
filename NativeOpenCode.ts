@@ -59,7 +59,7 @@ async function run(turn: NativeTurn) {
     return turn.send({jsonrpc:"2.0", ...frame});
   };
   let sessionId = state.sessionId;
-  let reply = "", steering = 0;
+  let reply = "", steering = 0, declined = false;
   const names = new Map<string, string>();
   const calls = new Map<string, {name:string; input:Record<string,unknown>; kind:string}>();
   function flush() {
@@ -128,6 +128,7 @@ async function run(turn: NativeTurn) {
           (name !== "read" || typeof path(input) === "string" && (toolCall.name === undefined || path(input) === path(toolCall.rawInput))))
         ok = await turn.permit(name, name === "read" ? {...input, filePath:path(input)} : input, "read", id);
     }
+    if (!ok) declined = true;
     const choice = ok ? allow : once("reject_once");
     return choice ? {outcome:"selected", optionId:choice.optionId} : {outcome:"cancelled"};
   }
@@ -170,12 +171,17 @@ async function run(turn: NativeTurn) {
   for (;;) {
     calls.clear();
     names.clear();
+    declined = false;
     const out = await request("session/prompt", {sessionId, prompt});
-    if (out.stopReason !== "end_turn") throw Error("OpenCode Go stopped before completing the prompt.");
+    // OpenCode 2 cancels a prompt when a permission is declined, as one is
+    // while a correction waits. The correction is then the next prompt.
+    const refused = declined && out.stopReason === "cancelled";
+    if (out.stopReason !== "end_turn" && !refused) throw Error("OpenCode Go stopped before completing the prompt.");
     accepted();
     // OpenCode also reports cache reads separately from fresh input.
     turn.usage(antigravityTokens(out.usage));
     const text = flush();
+    if (refused && !inbox.pending.length) throw Error("OpenCode Go stopped because a tool request was declined.");
     if (!inbox.pending.length) return text;
     steering = inbox.pending.length;
     prompt = inbox.pending.flatMap(content);
