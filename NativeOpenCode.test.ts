@@ -102,8 +102,8 @@ test("Go records observed quota errors only for the affected model",()=>{
   expect(status(model)).toBe("listed");
 });
 
-test("Go checks the original Bash command and never grants a cancelled request",async()=>{
-  const begin=update({sessionUpdate:"tool_call",status:"pending",toolCallId:"c",title:"bash",kind:"execute"});
+test.each(["bash","shell"])("Go checks the original %s command and never grants a cancelled request",async tool=>{
+  const begin=update({sessionUpdate:"tool_call",status:"pending",toolCallId:"c",title:tool,kind:"execute"});
   const input={command:"pwd",cwd:config.cwd};
   const args=update({sessionUpdate:"tool_call_update",status:"in_progress",toolCallId:"c",kind:"execute",title:"pwd",rawInput:input});
   const request=(command:string)=>({method:"session/request_permission",id:0,params:{sessionId:"s",
@@ -112,7 +112,7 @@ test("Go checks the original Bash command and never grants a cancelled request",
   const f=fixture(...start,begin,args,request("other"),request("pwd"),chunk("ok"),end(4));
   await nativeOpenCode.run(f.turn);
   expect(f.sent.slice(4).map(m=>m.result.outcome.optionId)).toEqual(["no","once"]);
-  expect(f.approvals).toEqual([["bash",input,"execute","c"]]);
+  expect(f.approvals).toEqual([[tool,input,"execute","c"]]);
   const cancelled=fixture(...start,begin,args,request("pwd"));
   const stop=new AbortController();
   cancelled.turn.signal=stop.signal;

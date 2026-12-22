@@ -107,6 +107,7 @@ async function run(turn: NativeTurn) {
     }
   }
   // OpenCode 1.x sends filePath/filepath; 2.x sends path and names the tool in `name`.
+  // Its command tool is bash in 1.x and shell in 2.x.
   const path = (i: any) => i?.filePath ?? i?.filepath ?? i?.path;
   async function permission({toolCall, options}: any) {
     const once = (kind:string) => Array.isArray(options) && options.find(o => o?.kind === kind && typeof o.optionId === "string");
@@ -119,7 +120,7 @@ async function run(turn: NativeTurn) {
     if (turn.ask.nativeHarness && allow && call && Object.keys(call.input).length && call.kind === toolCall.kind) {
       // Bash titles become the command, edit titles become the path.
       const {name, input} = call;
-      if (name === "bash" && typeof input.command === "string" && input.command === toolCall.rawInput?.command)
+      if (["bash","shell"].includes(name) && typeof input.command === "string" && input.command === toolCall.rawInput?.command)
         ok = await turn.permit(name, input, "execute", id);
       else if (["edit","write","apply_patch"].includes(name) && call.kind === "edit" &&
           (name === "apply_patch" ? typeof input.patchText === "string" : typeof path(input) === "string" && path(input) === path(toolCall.rawInput)))
