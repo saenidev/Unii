@@ -221,7 +221,7 @@ function sum_lines(id: number, n: number, head: Line, text: string, w: number): 
 
 // a message as its kind looks: a call filled; a result bare, its lines
 // framed as a file's (Md.md_output), the frame naming them; a person's
-// words (the user's, a report) framed in ink (the user's in blue),
+// words (the user's, a report) framed in ink,
 // Unii's and a note framed dim, each named on its top; thinking bare,
 // its name over it; all at the left, the column's width; none framed
 // nor filled without text (images alone)
@@ -235,8 +235,7 @@ function msg_lines(kind: Kind, who: string, body: Md.Block[], w: number): Line[]
     return fill_lines(blocks_lines(body, w - 2, ink), w - 2);
   }
   if (Theme.FRAMED.includes(kind)) {
-    const edge = kind === "user" ? { ...INK, c: Theme.ANSI.you } : INK;
-    return frame_lines(blocks_lines(body, w - 4, ink), w - 4, edge, who === "" ? [] : [Run(" " + who + " ", { ...edge, b: true })]);
+    return frame_lines(blocks_lines(body, w - 4, ink), w - 4, INK, who === "" ? [] : [Run(" " + who + " ", { ...INK, b: true })]);
   }
   const name = who === "" ? [] : [[Run(who, { ...DIM, b: true })]];
   return [...name, ...blocks_lines(body, w, ink)];

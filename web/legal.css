@@ -3,7 +3,7 @@
    (style.css) */
 :root { color-scheme: light dark; --ink: #111; --paper: #fff; --mid: #666; --hair: #ddd; }
 @media (prefers-color-scheme: dark) {
-  :root { --ink: #e3e3e6; --paper: #171719; --mid: #a6a6ad; --hair: #36363c; }
+  :root { --ink: #ededed; --paper: #000; --mid: #a3a3a3; --hair: #262626; }
 }
 body { margin: 0; color: var(--ink); background: var(--paper); font: 16px/1.6 Georgia, serif; }
 main { width: min(720px, 100% - 40px); margin: 40px auto 80px; }

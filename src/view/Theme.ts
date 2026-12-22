@@ -31,7 +31,7 @@ type Look = { dim: boolean; it: boolean };
 // the terminal's fill and the text on it ("7": its light gray, "0": its
 // black), a diff's lines ("2": its green, "1": its red), as ANSI
 // palette colors, so they follow the terminal's theme
-export const ANSI = { block: "7", ink: "0", add: "2", del: "1", you: "4" };
+export const ANSI = { block: "7", ink: "0", add: "2", del: "1" };
 
 // what a message is, named on its top (a report's frame edge, a note's
 // first line; a result names itself on its frame's edge; a report: its agent's name, else this; a

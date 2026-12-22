@@ -1,4 +1,8 @@
-<h1 align="center"><img src="docs/images/unii.svg" alt="Unii — One continuous conversation across T3 Code, web and terminal" width="100%"></h1>
+<p align="center">
+  <img src="docs/images/icon.svg" width="80" height="80" alt="Unii logo">
+</p>
+
+<h1 align="center">Unii</h1>
 
 <p align="center">
   <strong>A self-hosted AI assistant with one conversation that never ends.</strong>
@@ -14,9 +18,13 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache_2.0-88eed8?style=flat-square&amp;labelColor=192338"></a>
-  <a href="https://bun.sh"><img alt="Runs on Bun" src="https://img.shields.io/badge/runtime-Bun-f5ddc8?style=flat-square&amp;labelColor=192338"></a>
-  <a href="docs/hosting.md#tool-surface"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-b5b8ff?style=flat-square&amp;labelColor=192338"></a>
+  <img src="docs/images/hero.webp" width="100%" alt="Unii in a desktop browser and on a phone, showing the same conversation. Asked why exports use UTC, it recalls the original message and answers.">
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="Apache 2.0 license" src="https://img.shields.io/badge/license-Apache_2.0-ffffff?style=flat-square&amp;labelColor=000000"></a>
+  <a href="https://bun.sh"><img alt="Runs on Bun" src="https://img.shields.io/badge/runtime-Bun-ffffff?style=flat-square&amp;labelColor=000000"></a>
+  <a href="docs/hosting.md#tool-surface"><img alt="MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-ffffff?style=flat-square&amp;labelColor=000000"></a>
 </p>
 
 Unii keeps one conversation going across your browser, your terminal and [T3 Code](https://github.com/pingdotgg/t3code), on a server you run, with the model you choose.
