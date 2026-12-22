@@ -1,5 +1,5 @@
 import type { Say } from "../models/AskAI.ts";
-import type { NativeDriver, NativeTurn } from "./NativeProtocol.ts";
+import { measured, type NativeDriver, type NativeTurn } from "./NativeProtocol.ts";
 import { antigravityId } from "../models/Pick.ts";
 import { guardNote, redact } from "../shared/Privacy.ts";
 import { formatRawOutput } from "../models/Subscription.ts";
@@ -93,8 +93,10 @@ async function run(turn: NativeTurn) {
         }
         break;
       case "usage_update":
-        if (Number.isSafeInteger(u.used) && u.used > 0 && Number.isSafeInteger(u.size) && u.size > 0)
+        if (Number.isSafeInteger(u.used) && u.used > 0 && Number.isSafeInteger(u.size) && u.size > 0) {
+          measured(state, u.used);
           on({ $: "Context", used: u.used, size: u.size });
+        }
         break;
       case "agent_message_chunk":
         if (u.content?.type !== "text" || !u.content.text) break;

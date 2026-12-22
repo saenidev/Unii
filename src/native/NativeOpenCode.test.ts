@@ -206,3 +206,18 @@ test("Go 2.x goes on after a declined permission cancels the prompt, with the co
   await expect(nativeOpenCode.run(other.turn)).rejects.toThrow("before completing");
   expect(other.turn.inbox.pending).toEqual([steer]);
 });
+
+test("Go compacts itself in Native, which the next turn hears of with or without its event",async()=>{
+  expect(openCodeEnv("/empty",config,true)).not.toHaveProperty("OPENCODE_DISABLE_AUTOCOMPACT");
+  expect(openCodeEnv("/empty",config)).toHaveProperty("OPENCODE_DISABLE_AUTOCOMPACT");
+  const used=(n:number)=>update({sessionUpdate:"usage_update",used:n,size:100_000});
+  const meta=(status:string)=>update({sessionUpdate:"session_info_update",_meta:{"opencode/compaction":{status,messageId:"m",reason:"auto"}}});
+  const started=fixture(...start,meta("started"),used(9_000),chunk("ok"),end(4));
+  await nativeOpenCode.run(started.turn);
+  expect(started.turn.state.compacted).toBeUndefined();
+  for (const updates of [[meta("completed")],[update({sessionUpdate:"compaction_update",compactionId:"c",status:"completed"})],[used(36_000),used(3_000)]]) {
+    const f=fixture(...start,...updates,chunk("ok"),end(4));
+    await nativeOpenCode.run(f.turn);
+    expect(f.turn.state.compacted).toBe(true);
+  }
+});

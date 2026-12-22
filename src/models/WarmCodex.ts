@@ -20,10 +20,6 @@ function open(command: string[], key: string, scope: string) {
   } catch (error) { clean(); throw error; }
 }
 
-// A CLI that stays up past this rereads more on every step than a new one
-// needs to read the whole view once.
-export const RESTART_TOKENS = 150_000;
-
 // What a running CLI is told of the history: only what it has not seen, if
 // this call follows the one it last answered.
 export function nextHistory(h: { id?: string; history: string }, warm: Warm, current: string) {

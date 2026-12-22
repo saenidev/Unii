@@ -1,5 +1,5 @@
 import type { Say } from "../models/AskAI.ts";
-import type { NativeConfig, NativeDriver, NativeTurn } from "./NativeProtocol.ts";
+import { measured, type NativeConfig, type NativeDriver, type NativeTurn } from "./NativeProtocol.ts";
 import { Pick } from "../models/Pick.ts";
 import { redact } from "../shared/Privacy.ts";
 import { formatRawOutput } from "../models/Subscription.ts";
@@ -30,7 +30,7 @@ export function openCodeEnv(dir: string, config?: NativeConfig, native = false) 
     OPENCODE_SERVER_PASSWORD: crypto.randomUUID(),
     OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_EXTERNAL_SKILLS: "1",
-    OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_AUTOCOMPACT: "1",
+    OPENCODE_DISABLE_LSP_DOWNLOAD: "1", ...(native ? {} : {OPENCODE_DISABLE_AUTOCOMPACT: "1"}),
     OPENCODE_CONFIG_CONTENT: JSON.stringify({
       enabled_providers: ["opencode-go"], model, small_model: model, snapshot: false, share: "disabled",
       provider: model ? { "opencode-go": { whitelist: [model.split("/")[1]] } } : undefined,
@@ -94,9 +94,13 @@ async function run(turn: NativeTurn) {
       if (options?.find(o => o.id === id)?.currentValue !== value) throw Error("OpenCode Go did not select " + value + ".");
   }
   function update(u: any) {
+    // To a client without the newer update, 2.x tells it in _meta.
+    if ((u.sessionUpdate === "compaction_update" ? u : u._meta?.["opencode/compaction"])?.status === "completed") state.compacted = true;
     if (u.sessionUpdate === "config_option_update") check(u.configOptions);
-    if (u.sessionUpdate === "usage_update" && Number.isSafeInteger(u.used) && u.used > 0 && Number.isSafeInteger(u.size) && u.size > 0)
+    if (u.sessionUpdate === "usage_update" && Number.isSafeInteger(u.used) && u.used > 0 && Number.isSafeInteger(u.size) && u.size > 0) {
+      measured(state, u.used);
       on({$:"Context", used:u.used, size:u.size});
+    }
     if (u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text" && u.content.text) {
       accepted();
       reply += u.content.text;

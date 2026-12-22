@@ -23,7 +23,9 @@ export type NativeTurn = NativeConfig & {
   usage: (sample: Totals) => void;
   inbox: Inbox;
   signal: AbortSignal;
-  state: Record<string, any> & { reset?: boolean };
+  // `reset` ends the CLI after this turn. `compacted`: it summed up its own
+  // session, so the next turn brings the rules and the view again.
+  state: Record<string, any> & { reset?: boolean; compacted?: boolean };
   // `access` starts the CLI itself. `refuse` hears why, when there is a reason.
   permit: (title: string, input: object, kind?: "execute" | "edit" | "read" | "other" | "access", itemId?: string,
     refuse?: (why: string) => void) => Promise<boolean>;
@@ -33,3 +35,10 @@ export type NativeDriver = {
   command: (config: NativeConfig) => string[];
   run: (turn: NativeTurn) => Promise<string>;
 };
+
+// agy does not say that it compacted, and OpenCode's word for it has changed.
+// A context that loses half its size has been.
+export function measured(state: NativeTurn["state"], used: number) {
+  if (used < (state.used ?? 0) / 2) state.compacted = true;
+  state.used = used;
+}

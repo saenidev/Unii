@@ -50,18 +50,23 @@ handles imports, compaction, goal checks and requests from the web client
 separately. [Pi Builder](#pi-builder) receives just the assignment.
 
 Changing the active mode closes the reusable runner. The next call can
-take longer while it loads the shared view. Native runners reset after
-16 calls, just under five idle minutes, a change in scope, or reported
-context use of 150,000 tokens or 65%, whichever is less. Past that, each
-step rereads more than a new runner needs to load. A reset keeps your
-memory and files. If a call fails, inspect the workspace and
+take longer while it loads the shared view. A Native runner stays open for
+55 idle minutes, and restarts sooner only for a change in scope, a failed
+or cancelled call, or a correction it had no time to read. A restart keeps
+your memory and files. If a call fails, inspect the workspace and
 `/unii recover` before retrying.
+
+Each CLI compacts its own session as it does outside Unii, and goes on in
+it. Compaction can cut Unii's instructions and view short too, so the next
+turn sends both again in full. Unii's memory and originals are untouched.
+Claude Code compacts at 400,000 tokens here.
 
 A running CLI already has its own work word for word. Each follow-up sends
 it only the messages it has not seen, mostly from other threads, and never
 a summary of what it has. A new CLI gets the whole view. For Claude Code,
-the older part of the view is marked for the prompt cache, so a second
-thread or a restart within about five minutes can reuse it.
+the prompt cache lasts an hour, as it does on a subscription, and the older
+part of the view is marked in it, so a second thread or a restart can reuse
+that part.
 
 For interactive review choose **Supervised** in T3. **Full access** can
 approve requests automatically. In both modes, and for Pi Builder, the Mac

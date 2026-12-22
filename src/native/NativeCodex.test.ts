@@ -57,11 +57,12 @@ test("native Codex keeps one ephemeral workspace and bills the change in cumulat
     start(5, "b"), frame("item/completed", { item: { type: "agentMessage", text: "two" } }, "b"),
     tokens("b", 150, 40, 13), frame("thread/compacted", {}, "b"), finish("b"));
   expect(await h.run()).toBe("one");
-  expect(h.turn.state.reset).toBeUndefined();
+  expect(h.turn.state.compacted).toBeUndefined();
   h.turn.text = "delta only";
   h.turn.ask.imgs = [];
   expect(await h.run()).toBe("two");
-  expect(h.turn.state.reset).toBe(true);
+  expect(h.turn.state).toMatchObject({ compacted: true });
+  expect(h.turn.state.reset).toBeUndefined();
   expect(h.sent.map(m => m.method)).toEqual(["initialize", "initialized", "config/read", "thread/start", "turn/start", "turn/start"]);
   expect(h.sent[2].params.cwd).toBe(config.cwd);
   expect(h.sent[3].params).toMatchObject({ ephemeral: true, model: config.model, cwd: config.cwd,

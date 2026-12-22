@@ -10,7 +10,7 @@ function prompt(uuid: string, { text, imgs }: Say, stable: number[] = []) {
     // Claude Code uses three of the four cache marks a request may have. An
     // earlier cut is found from the marked one, so one is enough.
     ...(text ? cuts.slice(1).map((end, i) => ({ type: "text", text: text.slice(cuts[i], end),
-      ...(stable.length && i === stable.length - 1 ? { cache_control: { type: "ephemeral" } } : {}) })) : []),
+      ...(stable.length && i === stable.length - 1 ? { cache_control: { type: "ephemeral", ttl: "1h" } } : {}) })) : []),
     ...imgs.map(img => ({ type: "image", source: { type: "base64", media_type: img.type, data: img.data } })),
   ];
   return { type: "user", uuid, message: { role: "user", content } };
@@ -64,6 +64,9 @@ export const nativeClaude: NativeDriver = {
       disableAllHooks: true, autoMemoryEnabled: false, fastMode: speed === "fast",
       // User settings are not loaded here, so repeat their auto-compact limit.
       autoCompactWindow: 400_000,
+      // An hour is what a subscription gets. The hub's key would get five
+      // minutes, less than many pauses. Idle, it must not compact unseen.
+      promptCacheTtl: "1h", idleCompaction: false,
       permissions: { ask: ["Bash", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"] },
       attribution: { commit: "", pr: "" },
       // This process can close between turns. Unii's shell runs background
@@ -135,7 +138,7 @@ export const nativeClaude: NativeDriver = {
           inbox.notify = pump;
           pump();
         }
-        if (m.type === "system" && m.subtype === "compact_boundary") state.reset = true;
+        if (m.type === "system" && m.subtype === "compact_boundary") state.compacted = true;
         if (m.type === "stream_event") {
           const e = m.event;
           if (e.type === "message_start") {

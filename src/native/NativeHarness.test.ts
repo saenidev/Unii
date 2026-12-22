@@ -162,12 +162,16 @@ test("Mac permission replies cannot cross a prompt, Stop or a session",async()=>
 
 test("a running CLI gets only new messages after its own last call, else the whole change", async () => {
   const prompts:string[] = [], cuts:(number[]|undefined)[] = [];
-  let used = 100;
+  let compact = false;
+  const urls:string[] = [];
   const host = new NativeHarness("/tmp",async()=>new Response());
   const driver: NativeDriver = {command,run:async t=>{
     prompts.push(t.text);
     cuts.push(t.stable);
-    t.on({$:"Context",used,size:1_000_000});
+    urls.push(t.server);
+    if (compact) t.state.compacted = true;
+    // However full, when to compact is the CLI's to say.
+    t.on({$:"Context",used:900_000,size:1_000_000});
     return "done";
   }};
   const run = (warm:object, history="<chat>\n1+1|pine\n2+1|oak\n</chat>\n") => {
@@ -185,14 +189,19 @@ test("a running CLI gets only new messages after its own last call, else the who
     await run({id:"c",since:"b",fresh:""});
     expect(prompts[2]).toContain("No other messages since your last reply.");
     // Another model answered in between, so this CLI has not seen call x.
-    used = 150_000;
+    compact = true;
     await run({id:"d",since:"x",fresh:"9+1|ash\n"},"<chat>\n1+4|forest\n9+1|ash\n</chat>\n");
     expect(prompts[3]).toContain("1+4|forest");
-    // Past the limit a new CLI starts from the whole view.
+    expect(prompts[3]).not.toContain("t3 instructions");
+    // It compacted itself. The same CLI gets the rules and view again, once.
+    compact = false;
     await run({id:"e",since:"d",fresh:""});
-    expect(prompts[4]).toContain("Primary session");
-    expect(prompts[4]).toContain("2+1|oak");
-    expect(cuts).toEqual([[],[],[],[],[]]);
+    expect(prompts[4]).toStartWith("This conversation was compacted.");
+    for (const text of ["Primary session","2+1|oak","t3 instructions"]) expect(prompts[4]).toContain(text);
+    await run({id:"f",since:"e",fresh:""});
+    expect(prompts[5]).not.toContain("Primary session");
+    expect(new Set(urls).size).toBe(1);
+    expect(cuts).toEqual(Array(6).fill([]));
   } finally {host.close();}
 });
 

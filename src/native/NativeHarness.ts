@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AskAI, type Ask, type Event, type Inbox } from "../models/AskAI.ts";
-import { nextHistory, RESTART_TOKENS } from "../models/WarmCodex.ts";
+import { nextHistory } from "../models/WarmCodex.ts";
 import { EFFORTS, LABELS, Pick } from "../models/Pick.ts";
 import { KEYS } from "../shared/Config.ts";
 import { redact } from "../shared/Privacy.ts";
@@ -84,7 +84,8 @@ export class NativeHarness {
   private host?: ReturnType<typeof open>;
   private idle?: ReturnType<typeof setTimeout>;
   private busy = false;
-  constructor(private cwd: string, private forward: Forward, private idleMs = 285000) {}
+  // A provider keeps its prompt cache for up to an hour after the last turn.
+  constructor(private cwd: string, private forward: Forward, private idleMs = 55 * 60000) {}
 
   close() {
     clearTimeout(this.idle);
@@ -133,9 +134,15 @@ export class NativeHarness {
       if (!allowed) throw Error("Native workspace access declined.");
       const h = this.host ??= open(this.cwd, scope, ask, driver, this.forward);
       h.active.binding = {url:new URL(ask.server),signal:stop};
-      const tail = ask.blocks.slice(profile.view).filter((_,i)=>!h.turns || i + profile.view !== profile.context).map(b=>b.text).join("");
+      // A CLI compacts itself as it does alone, and keeps its session. That
+      // can cut the rules and the view short, so it then gets them again.
+      const compacted = h.turns > 0 && h.state.compacted === true;
+      const full = !h.turns || compacted;
+      h.state.compacted = false;
+      const tail = ask.blocks.slice(profile.view).filter((_,i)=>full || i + profile.view !== profile.context).map(b=>b.text).join("");
       const head = ask.system + "\n\n" + prompt + "\n\n";
-      const text = (h.turns ? nextHistory(h,profile,history) : head + history) + tail;
+      const text = (compacted ? "This conversation was compacted. Your instructions and the current Unii view follow, in full.\n\n" : "") +
+        (full ? head + history : nextHistory(h,profile,history)) + tail;
       // A new CLI's prompt opens with the view's older lines, the same for
       // every thread. Fixed cuts let it find what an earlier one cached.
       const stable: number[] = [];
@@ -144,10 +151,8 @@ export class NativeHarness {
       const usage = emptyTotals();
       const on = (event: Event) => {
         if (stop.aborted || done) return;
-        if (event.$ === "Context") {
-          if (event.used >= Math.min(event.size * .65, RESTART_TOKENS)) h.state.reset = true;
-          emit(event);
-        } else if (event.kind !== "mind") {
+        if (event.$ === "Context") emit(event);
+        else if (event.kind !== "mind") {
           const cleaned = event.kind === "tool" || event.kind === "echo"
             ? redact(event.text.replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=_-]{256,}/gi,"[image]")).split(h.config.server).join("[Unii endpoint]").slice(0,30000)
             : event.text;
@@ -179,7 +184,8 @@ export class NativeHarness {
       if (!answer.trim()) throw Error("Native CLI returned an empty reply.");
       h.history = history;
       h.id = profile.id;
-      if (++h.turns >= 16 || h.state.reset) this.close();
+      h.turns++;
+      if (h.state.reset) this.close();
       else this.idle = setTimeout(()=>this.close(),this.idleMs);
       return {text:answer,usage};
     } catch (e) {

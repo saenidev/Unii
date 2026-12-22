@@ -113,7 +113,7 @@ const failed = ({ status, exitCode, error, success }: any) =>
 
 async function run(turn: NativeTurn) {
   const { signal, inbox, send, on } = turn;
-  const cursor: Cursor = turn.state;
+  const cursor: Cursor & { compacted?: boolean } = turn.state;
   const lines = turn.lines[Symbol.asyncIterator]();
   const edits = new Map<string, object>();
   const progress = new Set<string>();
@@ -208,13 +208,12 @@ async function run(turn: NativeTurn) {
         continue;
       }
       const item = p.item;
-      if (method === "thread/compacted" || item?.type === "contextCompaction") cursor.reset = true;
+      if (method === "thread/compacted" || item?.type === "contextCompaction") cursor.compacted = true;
       if (method === "thread/tokenUsage/updated") {
         const { last, modelContextWindow: size, total } = p.tokenUsage;
         const used = last?.totalTokens;
         if (Number.isSafeInteger(size) && size > 0 && Number.isSafeInteger(used) && used >= 0)
           on({ $: "Context", used, size });
-        if (!(used >= 0 && used < size * 0.65)) cursor.reset = true;
         tokens = providerTokens({ ...total, cached_input_tokens: total?.cachedInputTokens });
       }
       if (method === "item/agentMessage/delta" && !progress.has(p.itemId) && typeof p.delta === "string" && p.delta)

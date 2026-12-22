@@ -135,3 +135,12 @@ test("AGY sends corrections after a completed prompt, leaving unacknowledged inp
     expect(f.events.some(e => e.$ === "Entry" && e.kind === "user")).toBe(false);
   }
 });
+
+test("AGY's context losing half its size means it compacted, and less does not", async () => {
+  const used = (n: number) => update({ sessionUpdate: "usage_update", used: n, size: 100_000 });
+  const { turn } = fixture(...start, used(50_000), used(40_000), chunk("one"), end(4), used(90_000), used(9_000), chunk("two"), end(5));
+  await nativeAgy.run(turn);
+  expect(turn.state.compacted).toBeUndefined();
+  await nativeAgy.run(turn);
+  expect(turn.state.compacted).toBe(true);
+});
