@@ -97,3 +97,16 @@ test("a frame never passes its width, however long its title", () => {
   const rows = View.entry_rows(1, "echo", diff);
   expect(Paint.rows_lines(rows, 60).map((l) => Paint.text_width(l.map((r) => r.x).join("")))).toEqual([60, 60, 60, 60]);
 });
+
+test("no name a model gives reaches the terminal as an escape", () => {
+  const rows = [
+    ["unii", "```\x1b]52;c;ZXZpbA==\x07sh\nx\n```"],
+    ["tool", 'shell {"command":"ls","device":"\\u001b]0;pwn\\u0007mac"}'],
+    ["tool", 'foo {"\\u001b[2Jk":"a b","z":1}'],
+    ["tool", "x\x1b[2Jy {}"],
+  ] as const;
+  for (const [kind, text] of rows) {
+    const lines = Paint.rows_lines(View.entry_rows(null, kind, text), 60);
+    expect(lines.flat().map((r) => r.x).join("")).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  }
+});

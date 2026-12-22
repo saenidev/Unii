@@ -75,6 +75,8 @@ const PUSH_AGE = 40 * 60 * 1000;
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const LOGIN = /^@[a-z0-9-]{1,39}$/;
+// the most typed to sign in: the patterns above slow down with its square
+const TYPED = 1000;
 
 // users: the accounts of a free server (Billing.here), whose ids are
 // never reused, so nothing kept by id passes to another account
@@ -156,6 +158,9 @@ export namespace Cloud {
   // the one email, or @name where GitHub signs in, among the words typed
   // ("@octocat on gh"); null: none, or more
   export function address(text: string, github: boolean): string | null {
+    if (text.length > TYPED) {
+      return null;
+    }
     const words = text.toLowerCase().split(/[\s<>()",;:]+/).map((w) => w.replace(/[.!?]+$/, ""));
     const found = words.filter((w) => EMAIL.test(w) || (github && LOGIN.test(w)));
     return found.length === 1 ? found[0] : null;

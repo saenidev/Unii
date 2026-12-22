@@ -1,6 +1,6 @@
 // T3 ACP v1. Each session has its own runtime and workspace. All sessions
 // on an account append synchronously to one memory tree.
-import { workspaceJob, permissionRequest, mcpApproval } from "./ClientTools.ts";
+import { workspaceJob, permissionRequest, mcpApproval, guardCommand, guarded } from "./ClientTools.ts";
 import { harnesses, modes } from "./HarnessModes.ts";
 import { WarmCodex } from "./WarmCodex.ts";
 import { Billing } from "./Billing.ts";
@@ -98,7 +98,12 @@ export class Session {
     this.codex.close();
     if (this.harness === "native") this.api.send({local:"nativeClose", sessionId:this.id});
   }
+  // What a reconnect could not restore: the model, or a provider's mode.
+  // Nothing else runs in its place until the user picks again.
+  lostModel = "";
+  readonly lostModes = new Map<string,string>();
   selectModel(next: Pick) {
+    this.lostModel = "";
     if (next.vendor !== this.pick.vendor) this.closeRunner();
     this.pick = next;
     this.builderSelected = false;
@@ -111,12 +116,15 @@ export class Session {
     if (!harnesses.some(h => h.vendor === target)) throw Error("This provider has no native mode.");
     if (value === "native" && !this.nativeVendors.includes(target))
       throw Error("Native mode requires this provider’s CLI on the Mac relay.");
+    this.lostModes.delete(target);
     if (this.modeFor(target) === value) return;
     if (!this.builderSelected && target === this.pick.vendor) this.closeRunner();
     if (value === "native") this.nativeModes.add(target);
     else this.nativeModes.delete(target);
   }
   async checkModel() {
+    const lost = this.lostModel || this.lostModes.get(this.pick.vendor);
+    if (lost) throw Error(lost);
     if (this.harness !== "native") return preflight(this.pick, this.probe);
     if (!this.nativeVendors.includes(this.pick.vendor))
       throw Error("This native CLI is unavailable. Select another model or use /unii harness mcp.");
@@ -126,6 +134,7 @@ export class Session {
   builderSelected = false;
   selectBuilder() {
     if (!this.piBuilder) throw Error("Pi Builder requires the Mac relay.");
+    this.lostModel = "";
     if (!this.builderSelected) this.closeRunner();
     this.builderSelected = true;
   }
@@ -397,6 +406,10 @@ export class Session {
     const chat = this.chat!;
     if (!this.active || this.cancelled || !(["read", "write", "edit", "shell"].includes(job.name) || (job.name === "pi_builder" && this.piBuilder) || (job.name === "computer" && this.computer))) {
       Tools.done(chat.tools, "t3", id, { text: "No active T3 workspace for this operation.", fail: true });
+      return;
+    }
+    if (!this.remote && job.name === "shell" && !guardCommand(String(job.input.command), this.cwd)) {
+      Tools.done(chat.tools, "t3", id, guarded(id, job, event => this.update(event)));
       return;
     }
     const out: Out = this.remote && this.clientTools && job.name !== "computer"
@@ -824,20 +837,32 @@ export class Provider {
       const resume = method === "session/resume" && p._meta?.uniiResume;
       if (resume) {
         session.followJobs = session.jobEvents && resume.followJobs === true;
+        // One setting this host lost must not fail the whole session.
+        const mode = (value: string, vendor: string) => {
+          try { session.setHarness(value, vendor); }
+          catch (error: any) { session.lostModes.set(vendor, error.message); }
+        };
         for (const [key, move] of [["model","model"],["thought_level","effort"],["speed","speed"]] as const) {
           const value = resume.settings?.[key];
           if (typeof value !== "string") continue;
-          if (key === "model" && value === builder.label) { session.selectBuilder(); break; }
+          if (key === "model" && value === builder.label) {
+            try { session.selectBuilder(); }
+            catch (error: any) { session.lostModel = error.message; }
+            break;
+          }
           const item = Pick.options(session.pick, move, config.OFFER).find(([name]) => name === value);
-          if (!item) throw Error("The previous model configuration is unavailable. Select a model again.");
+          if (!item) {
+            session.lostModel = "The previous model configuration (" + value + ") is unavailable. Select a model again.";
+            break;
+          }
           session.pick = item[1];
         }
         // A pre-upgrade selection belongs to the restored model only.
         if (resume.settings?.harness && !session.builderSelected && session.pick.vendor !== "openai-api")
-          session.setHarness(resume.settings.harness);
+          mode(resume.settings.harness, session.pick.vendor);
         for (const h of harnesses) {
           const value = resume.settings?.[h.id];
-          if (value !== undefined) session.setHarness(value, h.vendor);
+          if (value !== undefined) mode(value, h.vendor);
         }
         if (typeof resume.instructions === "string") session.instructions = resume.instructions;
         if (typeof resume.runtime === "string") session.runtime = resume.runtime;

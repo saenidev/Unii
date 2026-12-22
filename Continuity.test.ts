@@ -121,3 +121,40 @@ test("idle tabs skip active-turn probes and still probe when work begins", async
     expect(probes).toBe(1);
   } finally { link.close(); }
 });
+
+test("one session the host refuses neither redials nor blocks the others", async () => {
+  const out:any[] = [], sent:any[] = [];
+  let connections = 0, drop = () => {};
+  const link = new Continuity(async (receive,lost) => {
+    connections++;
+    drop = lost;
+    return { close(){}, send(m) {
+      sent.push(structuredClone(m));
+      const { id, method, params } = m;
+      if (method === "initialize") receive({id,result:{protocolVersion:1}});
+      if (method === "session/new") receive({id,result:{sessionId:params.name,configOptions:[{id:"model",currentValue:"old"}]}});
+      if (method === "session/resume") receive(params.sessionId === "bad"
+        ? {id,error:{message:"Session store unavailable."}}
+        : {id,result:{sessionId:params.sessionId,configOptions:[{id:"model",currentValue:"default"}]}});
+      if (method === "session/set_config_option") receive({id,error:{message:"Unsupported model: old"}});
+      if (method === "session/prompt") receive({id,result:{stopReason:"end_turn"}});
+    }};
+  },m=>out.push(m),1);
+  try {
+    await link.start();
+    link.input({id:1,method:"initialize",params:{}});
+    link.input({id:2,method:"session/new",params:{name:"bad"}});
+    link.input({id:3,method:"session/new",params:{name:"good"}});
+    for (const hop of [2,3]) {
+      drop();
+      await Bun.sleep(30);
+      expect(connections).toBe(hop);
+      // The refused pick is asked for again, never replaced by the default.
+      expect(sent.findLast(m=>m.method==="session/resume" && m.params.sessionId==="good").params._meta.uniiResume.settings).toEqual({model:"old"});
+      link.input({id:hop*10,method:"session/prompt",params:{sessionId:"good",prompt:[]}});
+      link.input({id:hop*10+1,method:"session/prompt",params:{sessionId:"bad",prompt:[]}});
+      expect(out.find(m=>m.id===hop*10).result).toEqual({stopReason:"end_turn"});
+      expect(out.find(m=>m.id===hop*10+1).error.message).toContain("Session store unavailable.");
+    }
+  } finally { link.close(); }
+});

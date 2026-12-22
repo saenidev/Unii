@@ -46,13 +46,17 @@ const MARK: Record<Md.Line["s"], Ink> = { " ": DIM, "-": { ...INK, c: Theme.ANSI
 // the gutter of a block: its level, and the space after it
 const GUTTER = 7;
 
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+
 const GRAPHEMES = new Intl.Segmenter("en", { granularity: "grapheme" });
 
 // Constructors
 // ============
 
+// every run is made here, so whatever a model or a tool names (a code's
+// language, a device, an argument) is cleaned, and its width is right
 export function Run(x: string, s: Ink = INK): Run {
-  return { x, s };
+  return { x: CONTROL.test(x) ? text_clean(x) : x, s };
 }
 
 // Text

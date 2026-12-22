@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import { Disk } from "./Disk.ts";
 import * as Import from "./Import.ts";
 import { Memory } from "./Memory.ts";
 
@@ -65,4 +68,26 @@ function zip64(name: string, data: Uint8Array): Blob {
 test("an import's AI is not Unii", () => {
   const show = (kind: any, imported?: boolean) => Memory.show(Memory.root(0, { kind, text: "", imported }));
   expect([show("unii", true), show("tool", true), show("user", true), show("unii")]).toEqual(["ai: ", "ai: ", "user: ", "unii: "]);
+});
+
+// what a session brought stays known after an edit of it, so an import
+// again never brings a forgotten message back
+test("a forgotten import is not imported again", async () => {
+  const dir = fs.mkdtempSync(os.tmpdir() + "/unii-import-");
+  try {
+    const { Chat } = await import("./Server.ts");
+    const mem = Memory.load(dir, () => { throw Error("no model"); });
+    Memory.stop(mem);
+    const note = { kind: "note" as const, text: 'Claude chat "a", from 2026-10-01 00:00 (imported)', date: "2026-10-01T00:00:00Z", imported: true };
+    const say = (n: number) => ({ kind: "user" as const, text: "fact " + n, date: "2026-10-01T00:0" + n + ":00Z", imported: true });
+    Memory.push(mem, [note, say(1), say(2), say(3)]);
+    const before = Chat.done({ mem } as any);
+    expect(Object.values(before)).toEqual(["2026-10-01T00:03:00Z"]);
+    await Memory.manage(mem, { action: "forget", id: 2 });
+    await Memory.manage(mem, { action: "correct", id: 3, text: "corrected" });
+    expect(Chat.done({ mem } as any)).toEqual(before);
+  } finally {
+    await Disk.synced();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

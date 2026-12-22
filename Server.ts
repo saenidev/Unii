@@ -117,6 +117,7 @@ type Chat = {
   open  : number;
   sent  : Msg[];
   wait  : Msg[];
+  next  : Msg[];
   halt  : AbortController;
   live  : Live[];
   calls : Record<string, string>; // its tool calls awaiting their results, by id (Chat.on)
@@ -298,7 +299,7 @@ export namespace Chat {
     });
     const pick = Pick.load(mem.pick, config.OFFER, config.PICK);
     const chat: Chat = {
-      acct, mem, tools, pick, socks: new Set(), acts: new Map(), busy: false, posts: parent ? 0 : 1, call: null, model: "", check: null, asked: false, open: 0, sent: [], wait: [],
+      acct, mem, tools, pick, socks: new Set(), acts: new Map(), busy: false, posts: parent ? 0 : 1, call: null, model: "", check: null, asked: false, open: 0, sent: [], wait: [], next: [],
       halt: new AbortController(), live: [], calls: {}, eye: { parts: [], from: 0 }, after: Promise.resolve(), batch: null, ending: null,
       writes: Promise.resolve(), held: null, wallet, parent, sessions: new Map(),
     };
@@ -553,9 +554,13 @@ export namespace Chat {
   }
 
   // a message logged: to the running call if whole beside its view, else
-  // to the next
+  // to the next; one sent as a stopped turn ends starts the turn after it
   export function take(chat: Chat, msg: Msg): void {
     const mem = chat.mem;
+    if (chat.busy && chat.halt.signal.aborted) {
+      chat.next.push(msg);
+      return;
+    }
     if (chat.call !== null && Memory.whole(mem, msg.id, chat.tools.turn?.visible) === msg.id) {
       chat.sent.push(msg);
       chat.call.send(Memory.say(mem, msg.id, msg.end));
@@ -584,12 +589,18 @@ export namespace Chat {
       }
       chat.call = null;
       chat.sent = [];
-      chat.wait = [];
+      // T3 refuses input once a turn is cancelled, and owns the next one
+      chat.wait = chat.tools.turn ? [] : chat.next;
+      chat.next = [];
       chat.busy = false;
       Chat.live(chat, null, []);
-      Chat.phone(chat);
-      Chat.after(chat);
-      Chat.change(chat);
+      if (chat.wait.length > 0) {
+        void Chat.turn(chat);
+      } else {
+        Chat.phone(chat);
+        Chat.after(chat);
+        Chat.change(chat);
+      }
     }
   }
 
@@ -975,15 +986,19 @@ export namespace Chat {
     }
   }
 
-  // the sessions the chat imported (Import.Done), read from its log
+  // the sessions the chat imported (Import.Done), read from its log as
+  // written: a message forgotten or corrected since was imported still
   export function done(chat: Chat): Import.Done {
     const done: Import.Done = {};
     let key = "";
     for (let i = 0; i < chat.mem.count; i++) {
-      const m = Memory.message(chat.mem, i)!;
-      if (m.imported && m.kind === "note") {
+      const m = Memory.read(chat.mem, "main", i);
+      if (!m?.imported) {
+        continue;
+      }
+      if (m.kind === "note") {
         key = Import.import_key(m);
-      } else if (m.imported && m.date > (done[key] ?? "")) {
+      } else if (m.date > (done[key] ?? "")) {
         done[key] = m.date;
       }
     }
@@ -1102,7 +1117,8 @@ export namespace Chat {
   export function move(chat: Chat, peer: Peer, url: string): void {
     const user = chat.acct.user;
     const far = (call: Call) => Main.away(peer, call);
-    const { busy, model, sent, wait, asked, open, live, calls, eye } = chat;
+    const { busy, model, sent, asked, open, live, calls, eye } = chat;
+    const wait = [...chat.wait, ...chat.next];
     const check = chat.check && { call: far(chat.check.call), goal: chat.check.goal };
     const turn = { busy, call: chat.call && far(chat.call), model, check, sent, wait, asked, open, live, calls, eye };
     const tools = Tools.give(chat.tools, url, far);
@@ -1141,6 +1157,7 @@ export namespace Chat {
   // view: Tools.view, on chat.halt); agents go on. why: the note the turn's
   // end logs (Chat.turn), so after the reply the stop cut; null: none
   export function interrupt(chat: Chat, why: string | null): void {
+    chat.next = [];
     chat.halt.abort(why);
     chat.call?.stop();
   }

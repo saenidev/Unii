@@ -188,3 +188,27 @@ test("a changed index cannot serve an old match or read past a corrupt slot", ()
   // A request satisfied by the newest message need not touch invalid older rows.
   expect(reader.read(s => s.search({ query: "second", limit: 1, includeTools: false })).hits[0].id).toBe(1);
 });
+
+test("Korean and Japanese match by word, never by a shared letter", () => {
+  const mem = account(1);
+  Memory.log(mem, "main", [
+    "커피는 아침에만 마신다",
+    "피곤해서 회의를 미뤘다. 코드 검토도 피했다",
+    "서버 배포는 금요일에 하지 않는다",
+    "고양이 사료는 매달 첫째 주에 주문한다",
+    "データベースの移行は日曜日",
+    "かきを食べた",
+    "책 목록",
+    "café in Seoul",
+  ].map((text, i) => row(i, text)));
+  const ids = (query: string) => reader.read(s => s.find(query, 8)).hits.map(h => h.id);
+  expect(ids("커피")).toEqual([0]);
+  expect(ids("배포 언제")).toEqual([2]);
+  // As macOS writes it: every syllable in pieces.
+  expect(ids("배포".normalize("NFD"))).toEqual([2]);
+  expect(ids("바나나")).toEqual([]);
+  expect(ids("책")).toEqual([6]);
+  expect(ids("データベース")).toEqual([4]);
+  expect(ids("がき")).toEqual([]);
+  expect(ids("cafe")).toEqual([7]);
+});

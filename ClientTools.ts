@@ -115,6 +115,14 @@ export function guardCommand(command:string, cwd:string, bin = join(homedir(),".
   catch {return false;}
 }
 
+// A command the guard refused: its row, never sent for approval.
+const REFUSED = "Local command guard declined the command.";
+export function guarded(id: string, job: Job, update: (event: object) => void): Out {
+  update({ sessionUpdate: "tool_call", ...toolCall(id, job), status: "pending" });
+  update(output(id, "failed", REFUSED));
+  return { text: REFUSED, fail: true };
+}
+
 export class ClientTools {
   private pending = new Map<string, (allowed: boolean) => void>();
   private prompts = new Set<number | string>();
@@ -197,7 +205,7 @@ export class ClientTools {
       const tool = { toolCallId, title:label, rawInput, kind, locations };
       if (!original) this.update({sessionUpdate:"tool_call", ...tool, status:"pending"});
       if (typeof command === "string" && !guardCommand(command,this.cwd)) {
-        this.update(output(toolCallId,"failed","Local command guard declined the command."));
+        this.update(output(toolCallId,"failed",REFUSED));
         if (original) refused.add(original);
         return false;
       }
@@ -269,12 +277,19 @@ export class ClientTools {
     // Approval belongs to this turn. Only an approved background process
     // transfers to the session, so ordinary prompt completion cannot kill it.
     if (input.token && (!label || !this.completed)) throw Error("Unsupported completion event.");
+    if (job.name === "shell" && !guardCommand(String(job.input.command), this.cwd))
+      return guarded(id, job, event => this.update(event));
     const controller = label ? new AbortController() : undefined;
     const execution = controller?.signal ?? signal;
     const result = await workspaceJob(id, job, signal,
       event => this.update(event), tool => this.permission(tool, signal),
       progress => builder ? piBuilder(this.cwd, job.input.task, execution,
-        tool => this.permission(tool, execution), progress)
+        async tool => {
+          const command = tool.kind === "execute" ? tool.rawInput?.command : undefined;
+          if (command === undefined || guardCommand(String(command), this.cwd)) return this.permission(tool, execution);
+          progress(REFUSED + "\n");
+          return false;
+        }, progress)
         : Machine.run({ ...job, cwd: "." }, this.cwd, execution, progress),
       controller ? {
         signal: controller.signal, label: label.trim(),

@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { join } from "node:path";
-import { ClientTools } from "./ClientTools.ts";
+import { ClientTools, guardCommand } from "./ClientTools.ts";
 import { remoteSocket, shareStartup, uniiSsh } from "./UniiSsh.ts";
 
 const root = fs.mkdtempSync("/tmp/uc-");
@@ -249,4 +249,39 @@ test("a direct SSH socket is specific to the configured host and default account
   for (const bad of ["", "other /home/example", "my-vps relative", "my-vps /a/../b",
                      "my-vps /tmp:x", "my-vps /abc def"])
     expect(remoteSocket(host, bad)).toBeUndefined();
+});
+
+// A stand-in for the user's installed guard. Its home is set for a process
+// of its own, as the path is read from there.
+test("the local guard refuses a shell command before T3 is asked, in MCP-only mode too", async () => {
+  const home = join(root, "guard-home");
+  fs.mkdirSync(join(home, ".local/bin"), { recursive: true });
+  const bin = join(home, ".local/bin/dcg");
+  fs.writeFileSync(bin, "#!/bin/sh\nif grep -q forbidden; then echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}'; fi\n", { mode: 0o700 });
+  expect(guardCommand("forbidden", root, bin)).toBe(false);
+  expect(guardCommand("echo fine", root, bin)).toBe(true);
+  const script = join(home, "run.ts");
+  fs.writeFileSync(script, `
+    const { ClientTools } = await import(${JSON.stringify(import.meta.dir + "/ClientTools.ts")});
+    const rows = [];
+    let asked = 0;
+    const client = new ClientTools("s", ${JSON.stringify(root)}, [], m => {
+      if (m.method !== "session/request_permission") return void rows.push(m.params.update.status);
+      asked++;
+      queueMicrotask(() => client.reply({ id: m.id, result: { outcome: { outcome: "selected", optionId: "allow" } } }));
+    }, true);
+    client.begin(1);
+    const run = (command, background) => client.run("clientJob", { id: crypto.randomUUID(), job: { name: "shell", input: { command, background } } }, new AbortController().signal);
+    const refused = [await run("echo forbidden"), await run("echo forbidden", "job")];
+    const before = asked;
+    const fine = await run("echo fine");
+    console.log(JSON.stringify({ refused, before, asked, fine: fine.text, rows }));
+    await client.close();
+    process.exit(0);
+  `);
+  const proc = Bun.spawn([process.execPath, script], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
+  const out = JSON.parse(await new Response(proc.stdout).text());
+  expect(out.refused).toEqual(Array(2).fill({ text: "Local command guard declined the command.", fail: true }));
+  expect(out).toMatchObject({ before: 0, asked: 1, rows: ["pending", "failed", "pending", "failed", "pending", "in_progress", "completed"] });
+  expect(out.fine).toContain("fine");
 });

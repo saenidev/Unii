@@ -101,3 +101,42 @@ test("Continuum is served for the Unii header, favicon and logo", async () => {
     expect(svg).toBe(fs.readFileSync(import.meta.dir + (index === 2 ? "/web/logo.svg" : "/favicon.svg"), "utf8"));
   }
 });
+
+// a call that takes a while to stop, as a CLI does
+const STOP = `
+const { Chat } = await import(${JSON.stringify(import.meta.dir + "/Server.ts")});
+const { AskAI } = await import(${JSON.stringify(import.meta.dir + "/AskAI.ts")});
+const { Cloud } = await import(${JSON.stringify(import.meta.dir + "/Cloud.ts")});
+const { Memory } = await import(${JSON.stringify(import.meta.dir + "/Memory.ts")});
+Chat.cloud = Cloud.open(() => {}, () => {}, async () => null);
+const chat = Chat.open({ id: "u1", name: "a@b.c" });
+const asked = [];
+AskAI.ask = (ask, on) => {
+  if (!ask.server) return { done: Promise.resolve({ ok: true, text: "s", left: [] }), stop() {}, send() {} };
+  asked.push(ask.blocks.at(-1).text);
+  const done = Promise.withResolvers();
+  if (asked.length > 1) done.resolve({ ok: true, text: "answer", left: [] });
+  return { done: done.promise, send() {}, stop() { setTimeout(() => done.resolve({ ok: false, text: "stopped", left: [] }), 60); } };
+};
+const say = (text) => Chat.take(chat, Chat.push(chat, null, "user", text));
+say("first");
+await Bun.sleep(20);
+Chat.stop(chat, "Stopped.");
+say("dropped by a second stop");
+Chat.stop(chat, "Stopped.");
+say("second");
+await Bun.sleep(200);
+console.log(JSON.stringify({ asked, busy: chat.busy, left: chat.wait.length + chat.next.length }));
+process.exit(0);
+`;
+
+test("a message sent while a turn stops starts the next one", async () => {
+  const dir = fs.mkdtempSync(os.tmpdir() + "/unii-server-");
+  fs.writeFileSync(dir + "/stop.ts", STOP);
+  const proc = Bun.spawn([process.execPath, dir + "/stop.ts"], { env: { ...process.env, UNII_DIR: dir }, stdout: "pipe", stderr: "inherit" });
+  const out = JSON.parse((await new Response(proc.stdout).text()).trim().split("\n").at(-1) ?? "{}");
+  expect(out.asked).toHaveLength(2);
+  expect(out.asked[1]).toContain("second");
+  expect(out.asked[1]).not.toContain("dropped by");
+  expect(out).toMatchObject({ busy: false, left: 0 });
+});

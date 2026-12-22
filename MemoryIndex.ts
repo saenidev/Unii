@@ -17,8 +17,10 @@ type Block = {
   docs: Doc[]; passages: Passage[]; postings: Map<string, number[]>; terms: number;
 };
 
+// Accents go, so café is cafe. Korean syllables are put back together, and a
+// kana keeps the mark that makes か into が.
 export const fold = (s: string) => /[^\x00-\x7f]/.test(s)
-  ? s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+  ? s.normalize("NFKD").replace(/(?![\u3099\u309a])\p{M}/gu, "").normalize("NFC").toLowerCase()
   : s.toLowerCase();
 
 // Words with no topic of their own. A query made of nothing else keeps them.
@@ -29,8 +31,8 @@ const common = new Set(("a an the and or but if then than that this these those 
   "there here now again ever any some all both each more most other such own same s t d ll m re ve dont didnt wasnt isnt " +
   "please want need get got go going make made use used using really actually").split(" "));
 
-const word = /(?<![\p{L}\p{N}])v?\p{N}+(?:[.,:]\p{N}+)+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}])+/gu;
-const unspaced = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const word = /(?<![\p{L}\p{N}])v?\p{N}+(?:[.,:]\p{N}+)+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー])[\p{L}\p{N}])+/gu;
+const unspaced = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]/u;
 
 // Enough English to join plurals, tenses and -ing forms. Never touches
 // numbers, identifiers or other languages.
@@ -50,13 +52,15 @@ export function stem(w: string) {
   return s;
 }
 
-export function tokens(text: string): string[] {
+// A text without spaces is indexed by character and by pair. Asked for, a word
+// is its pairs: single characters turn up in unrelated words.
+export function tokens(text: string, asked = false): string[] {
   const out: string[] = [];
   // Split camelCase before folding away its capitals.
   for (const w of fold(text.replace(/([\p{Ll}\p{N}])(?=\p{Lu}\p{Ll})/gu, "$1 ")).match(word) ?? []) {
     if (unspaced.test(w)) {
       const chars = [...w];
-      out.push(...chars);
+      if (!asked || chars.length === 1) out.push(...chars);
       for (let i = 1; i < chars.length; i++) out.push(chars[i - 1] + chars[i]);
     } else out.push(stem(w.replace(/^v(?=\p{N}+[.,:])/u, "")));
   }
@@ -64,7 +68,7 @@ export function tokens(text: string): string[] {
 }
 
 export function queryTerms(text: string, limit = 24): string[] {
-  const all = [...new Set(tokens(text))];
+  const all = [...new Set(tokens(text, true))];
   const topical = all.filter(t => !stopped.has(t));
   return (topical.length ? topical : all).slice(0, limit);
 }

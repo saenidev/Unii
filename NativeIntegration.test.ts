@@ -235,3 +235,29 @@ test("missing CLIs, invalid modes and active turns cannot change provider choice
     expect(api.sessions.get(sessionId)?.modeFor("codex")).toBe("unii");
   } finally { await api.close(); }
 });
+
+test("a reconnect keeps a session whose model or native CLI is gone, and runs nothing in its place", async () => {
+  const cwd = process.cwd();
+  const api = new Provider(() => {}, "lost@example.invalid");
+  const meta = { uniiRemote:true, uniiHome:cwd, uniiMac:true, uniiClientTools:true };
+  const resume = async (settings:object) => {
+    const sessionId = crypto.randomUUID();
+    await api.handle("session/resume",{cwd,sessionId,_meta:{...meta,uniiResume:{settings}}});
+    return api.sessions.get(sessionId)!;
+  };
+  try {
+    const retired = await resume({model:"opus-5.5",harness_codex:"unii"});
+    await expect(retired.checkModel()).rejects.toThrow("Select a model again");
+    // Changing how a provider runs is not choosing a model.
+    await api.handle("session/set_config_option",{sessionId:retired.id,configId:"harness_codex",value:"unii"});
+    await expect(retired.checkModel()).rejects.toThrow("Select a model again");
+    await api.handle("session/set_model",{sessionId:retired.id,modelId:"opus-5.6"});
+    expect(retired.lostModel).toBe("");
+    expect(retired.pick.model).toBe("opus-5.6");
+
+    const native = await resume({model:"opus-5.6",harness_claude:"native",harness_antigravity:"native"});
+    await expect(native.checkModel()).rejects.toThrow("CLI on the Mac relay");
+    await api.handle("session/set_config_option",{sessionId:native.id,configId:"harness_claude",value:"unii"});
+    expect([...native.lostModes.keys()]).toEqual(["antigravity"]);
+  } finally { await api.close(); }
+});

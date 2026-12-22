@@ -7,7 +7,9 @@ import { createInterface } from "node:readline";
 type Frame = { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: any; local?: string };
 export type Channel = { send: (msg: Frame) => void; close: () => void };
 export type Dial = (receive: (msg: Frame) => void, lost: () => void) => Promise<Channel>;
-type Session = { params: any; settings: Record<string,string>; instructions?: string; runtime?: string; followJobs?:boolean };
+type Session = { params: any; settings: Record<string,string>; instructions?: string; runtime?: string; followJobs?:boolean; refused?: string };
+// The host answered, and said no. The link works, so dialling again can't help.
+class Refused extends Error {}
 const settings = ["model", "thought_level", "speed", "harness", ...harnesses.map(h => h.id)];
 const safe = new Set(["initialize","session/new","session/resume"]);
 const disconnected = "Private connection interrupted. Work may already have run. Reconnecting without replaying it. Check /unii recover before continuing.";
@@ -100,7 +102,8 @@ export class Continuity {
       const done = (frame?: Frame) => {
         clearTimeout(timer);
         this.internal.delete(id);
-        if (!frame || frame.error) reject(Error("Could not resume Unii."));
+        if (frame?.error) reject(new Refused(String(frame.error.message ?? "Could not resume Unii.")));
+        else if (!frame) reject(Error("Could not resume Unii."));
         else resolve(frame);
       };
       this.internal.set(id, done);
@@ -147,13 +150,15 @@ export class Continuity {
       this.heartbeat.unref?.();
       if (this.initialize) {
         await this.control("initialize", this.initialize);
-        for (const [sessionId, s] of this.sessions) {
+        for (const [sessionId, s] of this.sessions) try {
+          s.refused = undefined;
           const response = await this.control("session/resume", {
             ...s.params, sessionId, _meta: { ...s.params._meta,
               uniiResume: { settings:{ ...s.settings }, instructions:s.instructions, runtime:s.runtime, followJobs:s.followJobs } },
           });
           if (response.result?.sessionId !== sessionId) throw Error("Wrong session resumed.");
           let options = response.result.configOptions;
+          let restored = true;
           // A rolling upgrade may connect to an older host that does not
           // understand our resume metadata. Restore acknowledged picks only.
           for (const configId of settings) {
@@ -162,12 +167,21 @@ export class Continuity {
             if ((configId === "harness" || configId.startsWith("harness_")) &&
                 (value === "managed" || value === "unii") && !options?.some((o:any) => o.id === configId)) continue;
             if (!value || options?.some((o:any) => o.id === configId && o.currentValue === value)) continue;
-            const ack = await this.control("session/set_config_option", {sessionId,configId,value});
-            options = ack.result?.configOptions;
-            if (!options?.some((o:any) => o.id === configId && o.currentValue === value))
-              throw Error("Could not restore the selected model configuration.");
+            // The host says why at the next prompt. Keep the pick it refused,
+            // so another reconnect can't run its default model instead.
+            try {
+              const ack = await this.control("session/set_config_option", {sessionId,configId,value});
+              options = ack.result?.configOptions;
+            } catch (error) {
+              if (!(error instanceof Refused)) throw error;
+            }
+            if (!options?.some((o:any) => o.id === configId && o.currentValue === value)) restored = false;
           }
-          this.remember(s, options);
+          if (restored) this.remember(s, options);
+        } catch (error) {
+          // One session's refusal must not block the others on this link.
+          if (!(error instanceof Refused)) throw error;
+          s.refused = "Unii could not resume this session: " + error.message;
         }
       }
       this.drain(n);
@@ -224,6 +238,9 @@ export class Continuity {
       if (n === this.next && this.probing) this.ready = false;
       return;
     }
+    const refused = this.sessions.get(sid)?.refused;
+    if (refused && msg.id != null && msg.method && !safe.has(msg.method) && msg.method !== "session/close")
+      return this.error(msg.id, refused);
     if (msg.method && msg.id != null) {
       // The transport may scrub server credentials before forwarding.
       // Keep the session setup only in this local process and never log it.

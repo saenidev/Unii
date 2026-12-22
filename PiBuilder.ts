@@ -18,7 +18,7 @@ const guard = `export default function(pi) {
 }`;
 
 export async function piBuilder(cwd: string, task: string, signal: AbortSignal,
-  approve: (tool: object) => Promise<boolean>, progress: (text: string) => void): Promise<Out> {
+  approve: (tool: { toolCallId: string; kind: string; title: string; rawInput: any }) => Promise<boolean>, progress: (text: string) => void): Promise<Out> {
   signal.throwIfAborted();
   if (typeof task !== "string" || !task.trim()) throw Error("Give Pi Builder a self-contained assignment.");
   const home = homedir();

@@ -48,6 +48,20 @@ test("credentials are masked before pagination, summarization and agent persiste
   for (const plain of ["CPU and token usage", "Use process.env.API_KEY", "api_key=$KEY", "foo@example.invalid", "repo/project", "unrelated ordinary prose"]) {
     expect(redact(plain)).toBe(plain);
   }
+  // Tool calls are logged as JSON, so quotes inside a value are escaped.
+  const quoted = JSON.stringify({ password, api_key:"abc123" });
+  for (const input of [{ content:quoted }, { content:JSON.stringify({ nested:quoted }) },
+    { command:"export PASSWORD=\"" + password + "\"; run" }, { command:"API_TOKEN='" + password + "'\nnext" },
+    { command:"sh -c \"API_TOKEN=abcdef0123\"" }, { password:'quote " and ' + password }]) {
+    const text = redact("shell " + JSON.stringify(input));
+    expect(text).toContain("[REDACTED]");
+    for (const secret of [password, "synthetic", "abc123", "abcdef0123"]) expect(text).not.toContain(secret);
+    expect(() => JSON.parse(text.slice(6))).not.toThrow();
+    expect(redact(text)).toBe(text);
+  }
+  const start = performance.now();
+  for (const long of ["a-", "ab.cd_", "\\", "token=\\\""]) redact("token " + long.repeat(40000));
+  expect(performance.now() - start).toBeLessThan(2000);
   const mem = Memory.load(dir, () => { throw Error("no model"); });
   Memory.stop(mem);
   Memory.push(mem, [{ kind: "echo", text: "x".repeat(29994) + " " + token }, { kind: "user", text: token }]);

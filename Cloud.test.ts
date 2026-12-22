@@ -86,3 +86,11 @@ test("an emailed link survives its preview", async () => {
   expect(await open()).toContain("=");
   expect(await open()).toContain("=");
 });
+
+test("a long sign-in text is refused at once", () => {
+  const start = performance.now();
+  for (const text of ["a@" + ".".repeat(1e6) + "@", ".".repeat(1e6) + "x", "a@b.co" + " ".repeat(1e6)]) {
+    expect(Cloud.address(text, true)).toBeNull();
+  }
+  expect(performance.now() - start).toBeLessThan(500);
+});
