@@ -55,6 +55,8 @@ export const nativeClaude: NativeDriver = {
     // relay supplies the hub credentials in the child environment only.
     const settings = {
       disableAllHooks: true, autoMemoryEnabled: false, fastMode: speed === "fast",
+      // User settings are not loaded here, so repeat their auto-compact limit.
+      autoCompactWindow: 400_000,
       permissions: { ask: ["Bash", "Edit", "Write", "NotebookEdit"] },
       env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
     };

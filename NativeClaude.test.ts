@@ -43,7 +43,7 @@ test("Claude isolates settings and memory, keeps workspace tools and sends no cr
   expect(flag("--permission-prompt-tool")).toBe("stdio");
   expect(flag("--tools").split(",")).toEqual(["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"]);
   expect(JSON.parse(flag("--settings"))).toMatchObject({ disableAllHooks: true, autoMemoryEnabled: false,
-    fastMode: false, env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } });
+    fastMode: false, autoCompactWindow: 400_000, env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } });
   expect(nativeClaude.command({ ...config, speed: "fast" }).join(" ")).toContain('"fastMode":true');
 });
 
