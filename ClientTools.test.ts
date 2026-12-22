@@ -257,7 +257,7 @@ test("the local guard refuses a shell command before T3 is asked, in MCP-only mo
   const home = join(root, "guard-home");
   fs.mkdirSync(join(home, ".local/bin"), { recursive: true });
   const bin = join(home, ".local/bin/dcg");
-  fs.writeFileSync(bin, "#!/bin/sh\nif grep -q forbidden; then echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}'; fi\n", { mode: 0o700 });
+  fs.writeFileSync(bin, "#!/bin/sh\nif grep -q forbidden; then echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Destroys work.\\\\nApprove with: dcg allow-once 123\"}}'; fi\n", { mode: 0o700 });
   expect(guardCommand("forbidden", root, bin)).toBe(false);
   expect(guardCommand("echo fine", root, bin)).toBe(true);
   const script = join(home, "run.ts");
@@ -281,7 +281,7 @@ test("the local guard refuses a shell command before T3 is asked, in MCP-only mo
   `);
   const proc = Bun.spawn([process.execPath, script], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "inherit" });
   const out = JSON.parse(await new Response(proc.stdout).text());
-  expect(out.refused).toEqual(Array(2).fill({ text: "Local command guard declined the command.", fail: true }));
+  expect(out.refused).toEqual(Array(2).fill({ text: "Local command guard declined the command.\nDestroys work.", fail: true }));
   expect(out).toMatchObject({ before: 0, asked: 1, rows: ["pending", "failed", "pending", "failed", "pending", "in_progress", "completed"] });
   expect(out.fine).toContain("fine");
 });

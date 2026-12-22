@@ -393,7 +393,8 @@ export namespace Tools {
       // for T3 background jobs and all tools when another device is attached.
       const workspace = kit(who, tools.workspace, tools.backgroundCommands, tools.jobEvents);
       const local = tools.nativeHarness && Tools.opened(tools).every(([name]) => name === "t3");
-      const actions = local ? workspace.filter(t => t.name === "shell" && tools.backgroundCommands) : workspace;
+      const actions = local ? workspace.filter(t => t.name === "shell" && tools.backgroundCommands)
+        .map(t => ({ ...t, info: "For background jobs only. Your own command tool is faster for everything else. " + t.info })) : workspace;
       return [...OWN, ...(tools.turn ? [recall] : []), ...(tools.piBuilder ? [builder] : []), ...(tools.native ? nativeSpecs : BOSS), ...actions, ...(hands ? [HAND] : []), ...(tools.host?.specs() ?? [])];
     }
     return tools.agents.get(who)?.role.$ === "hands" ? [COMPUTER] : [...OWN, ...kit(who, tools.workspace)];

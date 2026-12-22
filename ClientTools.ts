@@ -4,7 +4,8 @@
 import { Machine, type Job } from "./Machine.ts";
 import { piBuilder } from "./PiBuilder.ts";
 import { redact } from "./Privacy.ts";
-import { HostTools, type HostServer } from "./Mcp.ts";
+import { HostTools, boundMcpOutput, type HostServer } from "./Mcp.ts";
+import { Changes, mcpRow, toolRow, type Row } from "./ToolRows.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
@@ -28,16 +29,16 @@ export function permissionRequest(id: string, sessionId: string, toolCall: objec
   ] } };
 }
 
-function output(toolCallId: string, status: "in_progress" | "completed" | "failed", text: string) {
+function output(toolCallId: string, status: "in_progress" | "completed" | "failed", text: string, diffs: object[] = []) {
   return { sessionUpdate: "tool_call_update", toolCallId, status,
-    content: [{ type: "content", content: { type: "text", text: redact(text) } }] };
+    content: [...diffs, { type: "content", content: { type: "text", text: redact(text) } }] };
 }
 
 // Keep the approved command, progress and terminal result on one ACP row.
 export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   update: (event: object) => void, permit: (tool: object) => Promise<boolean>,
   execute: (progress: (text: string) => void) => Promise<Out>,
-  background?: { signal: AbortSignal; label: string; start: () => void; end: (out:Out) => void }) {
+  background?: { signal: AbortSignal; label: string; start: () => void; end: (out:Out) => void }, changes?: Changes) {
   const toolCallId = background ? "unii-background:" + id : id;
   const tool = toolCall(toolCallId, job);
   if (background) tool.title = background.label;
@@ -55,6 +56,7 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
   }
   update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" });
   const execution = background?.signal ?? signal;
+  changes?.before(tool);
   const run = async () => {
     let raw: Out;
     try {
@@ -65,8 +67,9 @@ export async function workspaceJob(id: string, job: Job, signal: AbortSignal,
       raw = { text: String(error), fail: true };
     }
     const out = { ...raw, text: redact(raw.text) };
+    const diffs = changes?.after(tool);
     if (!execution.aborted) {
-      update(output(toolCallId, out.fail ? "failed" : "completed", out.text));
+      update(output(toolCallId, out.fail ? "failed" : "completed", out.text, diffs));
       background?.end(out);
     }
     return out;
@@ -90,37 +93,51 @@ export function mcpApproval(update: (event: object) => void, permission: (tool: 
   return async (title: string, rawInput: object, signal: AbortSignal, discovery: boolean) => {
     const toolCallId = crypto.randomUUID();
     const tool = { toolCallId, title, rawInput, kind: discovery ? "read" : "other" };
-    const status = (status: string) => update({ sessionUpdate: "tool_call_update", toolCallId, status });
-    update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
+    const { server, tool: name, arguments: input, resource } = rawInput as any;
+    // Listing a server's tools is what Claude Code calls ToolSearch.
+    const row = input !== undefined ? mcpRow(server, name, input) : resource ? tool : { ...tool, title: "ToolSearch", kind: "other" };
+    const status = (status: string, out?: Out) => update({ sessionUpdate: "tool_call_update", toolCallId, status,
+      ...(out ? { content: [{ type: "content", content: { type: "text", text: boundMcpOutput(out).text } }] } : {}) });
+    update({ sessionUpdate: "tool_call", toolCallId, ...row, status: "pending" });
     let allowed = false;
     try { allowed = await permission(tool, signal); }
     finally { status(allowed ? "in_progress" : "failed"); }
     if (!allowed) return false;
-    return (out: Out) => status(out.fail || signal.aborted ? "failed" : "completed");
+    return (out: Out) => status(out.fail || signal.aborted ? "failed" : "completed", out);
   };
 }
 
 // Run the user's installed command guard locally, independent of the
 // provider's hook loader. Its response is never interpreted as an approval.
-export function guardCommand(command:string, cwd:string, bin = join(homedir(),".local/bin/dcg")) {
-  if (!existsSync(bin)) return true;
+export function guardCommand(command:string, cwd:string, bin?:string) {
+  return guardReason(command,cwd,bin) === undefined;
+}
+
+// Why the guard refuses a command, or undefined when it allows it. The model
+// needs the reason, but never the code with which the user can override it.
+const REFUSED = "Local command guard declined the command.";
+export function guardReason(command:string, cwd:string, bin = join(homedir(),".local/bin/dcg")): string | undefined {
+  if (!existsSync(bin)) return;
   const {HOME, USER, PATH, TMPDIR} = process.env;
   const check = Bun.spawnSync([bin],{cwd,env:{HOME, USER, PATH, TMPDIR, DCG_FAIL_CLOSED:"1"},
     stdin:Buffer.from(JSON.stringify({tool_name:"Bash",tool_input:{command},cwd})+"\n"),
     stdout:"pipe",stderr:"ignore",timeout:3000});
-  if (check.exitCode !== 0) return false;
+  if (check.exitCode !== 0) return REFUSED;
   const text = check.stdout.toString().trim();
-  if (!text) return true;
-  try {return JSON.parse(text)?.hookSpecificOutput?.permissionDecision === "allow";}
-  catch {return false;}
+  if (!text) return;
+  try {
+    const out = JSON.parse(text)?.hookSpecificOutput;
+    if (out?.permissionDecision === "allow") return;
+    const why = String(out?.permissionDecisionReason ?? "").split("\n").filter(line => !/allow-once/i.test(line)).join("\n").trim();
+    return [REFUSED, redact(why).slice(0,2000)].filter(Boolean).join("\n");
+  } catch {return REFUSED;}
 }
 
 // A command the guard refused: its row, never sent for approval.
-const REFUSED = "Local command guard declined the command.";
-export function guarded(id: string, job: Job, update: (event: object) => void): Out {
+export function guarded(id: string, job: Job, update: (event: object) => void, why: string): Out {
   update({ sessionUpdate: "tool_call", ...toolCall(id, job), status: "pending" });
-  update(output(id, "failed", REFUSED));
-  return { text: REFUSED, fail: true };
+  update(output(id, "failed", why));
+  return { text: why, fail: true };
 }
 
 export class ClientTools {
@@ -191,10 +208,14 @@ export class ClientTools {
     if (!this.turn || !this.prompts.size) throw Error("No active T3 prompt.");
     const signal = AbortSignal.any([abort, this.turn.signal]);
     signal.throwIfAborted();
-    const tools = new Map<string,string>();
+    const tools = new Map<string,{id: string; row: Row}>();
+    const changes = new Changes(this.cwd);
     const refused = new Set<string>();
-    const permit = async (title: string, rawInput: object, kind = "other", itemId?: string) => {
-      const original = itemId ? tools.get(itemId) : undefined;
+    const permit = async (title: string, rawInput: object, kind = "other", itemId?: string, refuse?: (why: string) => void) => {
+      // Starting the CLI needs approval, but it is no step of the work.
+      if (kind === "access")
+        return await this.permission({ toolCallId: crypto.randomUUID(), title, rawInput, kind: "execute" }, signal) && !signal.aborted;
+      const original = itemId ? tools.get(itemId)?.id : undefined;
       const toolCallId = original ?? crypto.randomUUID();
       const input = rawInput as any;
       const command = input.command ?? input.CommandLine;
@@ -204,8 +225,10 @@ export class ClientTools {
       const label = typeof command === "string" ? redact(command).slice(0,200) : title;
       const tool = { toolCallId, title:label, rawInput, kind, locations };
       if (!original) this.update({sessionUpdate:"tool_call", ...tool, status:"pending"});
-      if (typeof command === "string" && !guardCommand(command,this.cwd)) {
-        this.update(output(toolCallId,"failed",REFUSED));
+      const why = typeof command === "string" ? guardReason(command,this.cwd) : undefined;
+      if (why !== undefined) {
+        refuse?.(why);
+        this.update(output(toolCallId,"failed",why));
         if (original) refused.add(original);
         return false;
       }
@@ -238,21 +261,22 @@ export class ClientTools {
           // Unii handles its own tool rows, including long-running jobs.
           if (/^(zoom|date|recall|spawn|tell|list_agents|stop_agent|mcp_list|mcp_call|pi_builder|computer|shell|read|write|edit) /.test(event.text)) return;
           const toolCallId = crypto.randomUUID();
-          tools.set(event.of,toolCallId);
-          const kind = /^(Edit|Write|apply_patch) /.test(event.text) ? "edit" :
-            /^(Read|Grep|Glob|view_file) /.test(event.text) ? "read" : "other";
-          this.update({sessionUpdate:"tool_call", toolCallId, kind, status:"in_progress",
-            title:event.text.split("\n")[0].slice(0,200)});
+          const row = toolRow(event.text);
+          tools.set(event.of,{id:toolCallId, row});
+          changes.before(row);
+          this.update({sessionUpdate:"tool_call", toolCallId, ...row, status:"in_progress"});
         } else if (event.kind === "echo") {
-          const id=tools.get(event.of);
-          if (!id) return;
+          const call=tools.get(event.of);
+          if (!call) return;
           tools.delete(event.of);
-          this.update(output(id, refused.delete(id) || /(?:^|\n)(?:exit [1-9]\d*|failed)$/.test(event.text) ? "failed" : "completed",event.text));
+          const {id,row} = call;
+          const failed = refused.delete(id) || event.fail || /(?:^|\n)(?:exit [1-9]\d*|failed)$/.test(event.text);
+          this.update(output(id, failed ? "failed" : "completed", event.text, changes.after(row)));
         }
       }
     };
     const finish = () => {
-      for (const id of tools.values()) this.update(output(id,"failed","Interrupted."));
+      for (const {id} of tools.values()) this.update(output(id,"failed","Interrupted."));
       tools.clear();
     };
     return { signal, permit, display, finish };
@@ -277,8 +301,8 @@ export class ClientTools {
     // Approval belongs to this turn. Only an approved background process
     // transfers to the session, so ordinary prompt completion cannot kill it.
     if (input.token && (!label || !this.completed)) throw Error("Unsupported completion event.");
-    if (job.name === "shell" && !guardCommand(String(job.input.command), this.cwd))
-      return guarded(id, job, event => this.update(event));
+    const why = job.name === "shell" ? guardReason(String(job.input.command), this.cwd) : undefined;
+    if (why !== undefined) return guarded(id, job, event => this.update(event), why);
     const controller = label ? new AbortController() : undefined;
     const execution = controller?.signal ?? signal;
     const result = await workspaceJob(id, job, signal,
@@ -297,7 +321,7 @@ export class ClientTools {
         end: out => {
           if (this.running.delete(id) && input.token) this.completed?.(input.token,out);
         },
-      } : undefined);
+      } : undefined, new Changes(this.cwd));
     return input.token && !result.fail ? {...result, token:input.token} : result;
   }
 }

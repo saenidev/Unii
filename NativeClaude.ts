@@ -2,7 +2,7 @@ import type { Say } from "./AskAI.ts";
 import type { NativeDriver, NativeTurn } from "./NativeProtocol.ts";
 import { TOOL_SECONDS } from "./Subscription.ts";
 
-const workspace = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"];
+const workspace = ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"];
 
 function prompt(uuid: string, { text, imgs }: Say) {
   const content = [
@@ -21,13 +21,15 @@ async function permission(turn: NativeTurn, { request_id, request }: any) {
     return;
   }
   const kind = name === "Bash" ? "execute" : ["Edit", "Write", "NotebookEdit"].includes(name) ? "edit" :
-    ["Read", "Glob", "Grep"].includes(name) ? "read" : "other";
+    name === "Read" ? "read" : "other";
+  let why = "Denied by T3.";
   // The only connected MCP is the scoped Unii endpoint. Its workspace
   // and external operations already invoke the T3 permission channel.
-  const allow = name.startsWith("mcp__unii__") || await turn.permit(name, input, kind, request.tool_use_id);
+  const allow = name.startsWith("mcp__unii__") ||
+    await turn.permit(name, input, kind, request.tool_use_id, reason => { why = reason; });
   turn.signal.throwIfAborted();
   // Grant only this exact invocation. Never accept suggested settings changes.
-  const response = allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "Denied by T3." };
+  const response = allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: why };
   await turn.send({ type: "control_response", response: { subtype: "success", request_id, response } });
 }
 
@@ -51,16 +53,20 @@ function claudeFailure(detail: string) {
 export const nativeClaude: NativeDriver = {
   command({ model, effort, speed }) {
     if (speed !== "slow" && speed !== "fast") throw Error("Unsupported Claude Code speed.");
-    // Bare mode skips CLAUDE.md, auto-memory and user customizations. The
-    // relay supplies the hub credentials in the child environment only.
+    // Empty setting sources skip CLAUDE.md and user customizations. Bare mode
+    // would too, but silently drops Write, WebSearch and WebFetch. The relay
+    // supplies the hub credentials in the child environment only.
     const settings = {
       disableAllHooks: true, autoMemoryEnabled: false, fastMode: speed === "fast",
       // User settings are not loaded here, so repeat their auto-compact limit.
       autoCompactWindow: 400_000,
-      permissions: { ask: ["Bash", "Edit", "Write", "NotebookEdit"] },
-      env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+      permissions: { ask: ["Bash", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"] },
+      attribution: { commit: "", pr: "" },
+      // This process can close between turns. Unii's shell runs background
+      // jobs in T3 instead.
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
     };
-    return ["claude", "-p", "--bare", "--setting-sources", "", "--settings", JSON.stringify(settings),
+    return ["claude", "-p", "--setting-sources", "", "--settings", JSON.stringify(settings),
       "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config",
       "--tools", workspace.join(","),
       "--permission-mode", "manual", "--permission-prompt-tool", "stdio",
@@ -158,7 +164,8 @@ export const nativeClaude: NativeDriver = {
               on({ $: "Entry", kind: "tool", of: b.id, text: name + " " + JSON.stringify(b.input) });
             } else if (b.type === "tool_result" && calls.delete(b.tool_use_id)) {
               const text = Array.isArray(b.content) ? b.content.map((p: any) => p.text ?? "[" + p.type + "]").join("\n") : b.content;
-              on({ $: "Entry", kind: "echo", of: b.tool_use_id, text: text || "(no output)" });
+              on({ $: "Entry", kind: "echo", of: b.tool_use_id, text: text || "(no output)",
+                ...(b.is_error ? { fail: true } : {}) });
             }
           }
         }

@@ -142,7 +142,8 @@ test("gateway preserves headers, URL and session, deduplicates pages, invalidate
   await call(bridge, "catalog");
   await list(bridge, "catalog");
   expect(requests).toHaveLength(4);
-  expect(events.filter(e => e.kind).map(e => e.kind)).toEqual(["read","read","read","other","read"]);
+  expect(events.filter(e => e.kind).map(e => e.kind)).toEqual(Array(5).fill("other"));
+  expect(events.filter(e => e.title).map(e => e.title)).toEqual(["ToolSearch","ToolSearch","ToolSearch","catalog · hello","ToolSearch"]);
   expect(events.filter(e => e.status === "completed")).toHaveLength(5);
   expect(JSON.stringify(events)).not.toContain(secret);
 });

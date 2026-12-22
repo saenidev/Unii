@@ -1,6 +1,7 @@
 // T3 ACP v1. Each session has its own runtime and workspace. All sessions
 // on an account append synchronously to one memory tree.
-import { workspaceJob, permissionRequest, mcpApproval, guardCommand, guarded } from "./ClientTools.ts";
+import { workspaceJob, permissionRequest, mcpApproval, guardReason, guarded } from "./ClientTools.ts";
+import { mcpRow, toolRow } from "./ToolRows.ts";
 import { harnesses, modes } from "./HarnessModes.ts";
 import { WarmCodex } from "./WarmCodex.ts";
 import { Billing } from "./Billing.ts";
@@ -279,8 +280,8 @@ export class Session {
     if (msg.kind === "note" && msg.text.startsWith("No reply:")) this.failure = msg.text;
     if (msg.$ === "entry" && msg.kind === "tool" && /^(zoom|date|recall) /.test(msg.text)) {
       this.memoryTool = crypto.randomUUID();
-      this.update({ sessionUpdate: "tool_call", toolCallId: this.memoryTool, kind: "read",
-        title: "Unii · " + msg.text, status: "in_progress" });
+      this.update({ sessionUpdate: "tool_call", toolCallId: this.memoryTool, status: "in_progress",
+        ...mcpRow("unii", msg.text.split(" ", 1)[0], toolRow(msg.text).rawInput) });
     }
     if (msg.$ === "entry" && msg.kind === "echo" && this.memoryTool) {
       this.update({ sessionUpdate: "tool_call_update", toolCallId: this.memoryTool, status: "completed",
@@ -400,8 +401,9 @@ export class Session {
       Tools.done(chat.tools, "t3", id, { text: "No active T3 workspace for this operation.", fail: true });
       return;
     }
-    if (!this.remote && job.name === "shell" && !guardCommand(String(job.input.command), this.cwd)) {
-      Tools.done(chat.tools, "t3", id, guarded(id, job, event => this.update(event)));
+    const why = !this.remote && job.name === "shell" ? guardReason(String(job.input.command), this.cwd) : undefined;
+    if (why !== undefined) {
+      Tools.done(chat.tools, "t3", id, guarded(id, job, event => this.update(event), why));
       return;
     }
     const out: Out = this.remote && this.clientTools && job.name !== "computer"

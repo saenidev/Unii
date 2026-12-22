@@ -21,7 +21,9 @@ export type NativeTurn = NativeConfig & {
   inbox: Inbox;
   signal: AbortSignal;
   state: Record<string, any> & { reset?: boolean };
-  permit: (title: string, input: object, kind?: "execute" | "edit" | "read" | "other", itemId?: string) => Promise<boolean>;
+  // `access` starts the CLI itself. `refuse` hears why, when there is a reason.
+  permit: (title: string, input: object, kind?: "execute" | "edit" | "read" | "other" | "access", itemId?: string,
+    refuse?: (why: string) => void) => Promise<boolean>;
 };
 export type NativeDriver = {
   env?: (config: NativeConfig, dir: string) => Record<string, string>;

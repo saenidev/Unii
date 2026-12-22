@@ -128,7 +128,7 @@ export class NativeHarness {
     try {
       if (this.host && (this.host.scope !== scope || this.host.proc.exitCode !== null)) this.close();
       const allowed = await permit("Run native " + binaries[route] + " in " + this.cwd,
-        {cwd:this.cwd, model:ask.model, effort:ask.effort, access:"This turn can use native workspace tools, including local commands and file edits under CLI permissions."}, "execute");
+        {cwd:this.cwd, model:ask.model, effort:ask.effort, access:"This turn can use native workspace tools, including local commands and file edits under CLI permissions."}, "access");
       signal.throwIfAborted();
       if (!allowed) throw Error("Native workspace access declined.");
       const h = this.host ??= open(this.cwd, scope, ask, driver, this.forward);
@@ -154,8 +154,9 @@ export class NativeHarness {
         await h.proc.stdin.flush();
       };
       const approve: NativeTurn["permit"] = async (...args) => {
-        if (stop.aborted || inbox.pending.length) return false;
-        const yes = await permit(...args);
+        const yes = !stop.aborted && !inbox.pending.length && await permit(...args);
+        if (inbox.pending.length)
+          args[4]?.("A correction is queued. This action did not run. End this step to read the correction before taking further action.");
         return yes && !stop.aborted && !inbox.pending.length;
       };
       signal.addEventListener("abort",cancel,{once:true});

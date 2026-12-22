@@ -34,16 +34,18 @@ test("Claude isolates settings and memory, keeps workspace tools and sends no cr
   const args = nativeClaude.command(config);
   const flag = (name: string) => args[args.indexOf(name) + 1];
   expect(args.slice(0, 2)).toEqual(["claude", "-p"]);
-  for (const name of ["--bare", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands",
+  for (const name of ["--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands",
     "--replay-user-messages", "--include-partial-messages"]) expect(args).toContain(name);
+  // Bare mode offers only Bash, Read and Edit, whatever --tools names.
+  expect(args).not.toContain("--bare");
   expect(args.join(" ")).not.toContain(config.server);
   expect(args.join(" ")).not.toMatch(/skip-permissions|bypassPermissions|allowedTools|ANTHROPIC_API_KEY/);
   expect(flag("--setting-sources")).toBe("");
   expect(flag("--permission-mode")).toBe("manual");
   expect(flag("--permission-prompt-tool")).toBe("stdio");
-  expect(flag("--tools").split(",")).toEqual(["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"]);
+  expect(flag("--tools").split(",")).toEqual(["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"]);
   expect(JSON.parse(flag("--settings"))).toMatchObject({ disableAllHooks: true, autoMemoryEnabled: false,
-    fastMode: false, autoCompactWindow: 400_000, env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } });
+    fastMode: false, autoCompactWindow: 400_000, env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" } });
   expect(nativeClaude.command({ ...config, speed: "fast" }).join(" ")).toContain('"fastMode":true');
 });
 
@@ -79,17 +81,19 @@ test("Claude asks once per command, pairs denied and MCP results, never adopts s
     { ...request, request_id: "second" }, result);
   let calls = 0;
   turn.permit = async (...args) => {
-    expect(args).toEqual(["Bash", request.request.input, "execute", undefined]);
-    return ++calls === 2;
+    expect(args.slice(0, 4)).toEqual(["Bash", request.request.input, "execute", undefined]);
+    if (++calls === 2) return true;
+    args[4]!("Guard: use git stash.");
+    return false;
   };
   await nativeClaude.run(turn);
   expect(calls).toBe(2);
   expect(sent[2]).toMatchObject({ type: "control_response", response: { request_id: "permission",
-    subtype: "success", response: { behavior: "deny" } } });
+    subtype: "success", response: { behavior: "deny", message: "Guard: use git stash." } } });
   expect(sent[3].response.response).toEqual({ behavior: "allow", updatedInput: request.request.input });
   expect(events.slice(0, 4)).toEqual([
     { $: "Entry", kind: "tool", of: "a", text: 'Bash {"command":"touch test"}' },
-    { $: "Entry", kind: "echo", of: "a", text: "Denied" },
+    { $: "Entry", kind: "echo", of: "a", text: "Denied", fail: true },
     { $: "Entry", kind: "tool", of: "b", text: "zoom {}" },
     { $: "Entry", kind: "echo", of: "b", text: "history" },
   ]);
