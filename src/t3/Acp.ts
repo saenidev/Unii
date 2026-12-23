@@ -653,7 +653,7 @@ export class Session {
     }
   }
 
-  cancel() {
+  cancel(why = "Cancelled from T3 Code.") {
     if (!this.active && !this.running) return;
     this.cancelled = true;
     if (this.waiting.size) this.api.send({local:"stopJobs",sessionId:this.id});
@@ -664,12 +664,12 @@ export class Session {
       ctrl.abort();
       if (this.chat) Tools.done(this.chat.tools, "t3", id, { text: "Cancelled.", fail: true });
     }
-    if (this.chat) Chat.stop(this.chat, "Cancelled from T3 Code.");
+    if (this.chat) Chat.stop(this.chat, why);
   }
 
-  async close() {
+  async close(why?: string) {
     this.disconnected = this.active;
-    this.cancel();
+    this.cancel(why);
     await this.running?.catch(() => {});
     this.detach();
     this.codex.close();
@@ -714,6 +714,10 @@ export function streamUpdates(send: Send): Send {
   };
 }
 
+// Memory keeps this note. A later turn must not read a lost link as the user
+// having stopped the work.
+const dropped = "Connection to T3 Code lost, so this turn stopped. The user did not cancel it. Some work may already have run.";
+
 export class Provider {
   operations = new Map<string, { finish: (value?: any, error?: string) => void; emit?: (e:Event) => void }>();
   operation(sessionId:string, op:string, input:object, signal:AbortSignal, emit?: (e:Event) => void, inbox?: Inbox): Promise<any> {
@@ -748,7 +752,7 @@ export class Provider {
     const holder = Provider.holders.get(key);
     const held = holder?.sessions.get(id);
     if (held && (holder !== this || !held.active)) {
-      await held.close();
+      await held.close(dropped);
       holder!.sessions.delete(id);
     }
     Provider.holders.set(key, this);
@@ -763,7 +767,7 @@ export class Provider {
     for (const op of this.operations.values()) op.finish(undefined, "Client disconnected.");
     for (const done of this.screens.values()) done({ text: "Client disconnected.", fail: true });
     for (const done of this.pending.values()) done(false);
-    await Promise.allSettled([...this.sessions.values()].map(s => s.close()));
+    await Promise.allSettled([...this.sessions.values()].map(s => s.close(dropped)));
     this.sessions.clear();
     for (const [key, holder] of Provider.holders) if (holder === this) Provider.holders.delete(key);
   }

@@ -580,6 +580,8 @@ test("a resumed session takes over from a dead connection and from its own faile
     await next.handle("session/resume", { sessionId:session.id, cwd });
     expect(await stuck).toEqual({ stopReason:"cancelled" });
     expect(api.sessions.has(session.id)).toBe(false);
+    const { mem } = next.sessions.get(session.id)!.open();
+    expect(Memory.zoom(mem, mem.count - 1, 1, 0)).toContain("The user did not cancel it");
     const status = [{type:"text",text:"/unii status"}];
     expect(await next.handle("session/prompt", { sessionId:session.id, prompt:status })).toEqual({ stopReason:"end_turn" });
     // T3 resumes again on one connection when setting the model failed.
@@ -618,4 +620,28 @@ test("each reply leaves a record of what it was shown and how it ended, outside 
   expect(JSON.stringify(turns)).not.toContain("quartz");
   expect(rows("main").every(r => !("turn" in r) && !("model" in r))).toBe(true);
   session.detach();
+});
+
+test("memory tells a lost connection from a stop by the user", async () => {
+  AskAI.ask = (_ask, on) => {
+    const [call, feed] = AskAI.tie(on, undefined, () => {}, () => feed.end({ ok:false, text:"stopped", left:[] }));
+    return call;
+  };
+  const ending = async (end: (link: InstanceType<typeof Provider>, sessionId: string) => Promise<unknown>) => {
+    const link = new Provider(() => {});
+    const { sessionId } = await link.handle("session/new", { cwd }) as { sessionId: string };
+    const session = link.sessions.get(sessionId)!;
+    const turn = link.handle("session/prompt", { sessionId, prompt:[{type:"text",text:"long task"}] });
+    while (!session.chat?.call) await Bun.sleep(2);
+    const { mem } = session.chat;
+    await end(link, sessionId);
+    expect(await turn).toEqual({ stopReason:"cancelled" });
+    const note = Memory.zoom(mem, mem.count - 1, 1, 0);
+    await link.close();
+    return note;
+  };
+  expect(await ending((link, sessionId) => link.handle("session/cancel", { sessionId }))).toContain("Cancelled from T3 Code.");
+  const lost = await ending(link => link.close());
+  expect(lost).toContain("Connection to T3 Code lost");
+  expect(lost).not.toContain("Cancelled from T3 Code.");
 });
