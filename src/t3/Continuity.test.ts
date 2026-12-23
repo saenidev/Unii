@@ -183,3 +183,100 @@ test("a silent host's last job rows are shown before the reconnect", async () =>
     expect(out.filter(m=>m.id===3)).toHaveLength(1);
   } finally { link.close(); }
 });
+
+// A host that records each turn as request #7 and never finishes it.
+function outage(patience?: number) {
+  const out:any[] = [], hops: { lost:()=>void; receive:(m:any)=>void; sent:any[] }[] = [];
+  let up = true;
+  const link = new Continuity(async (receive,lost) => {
+    if (!up) throw Error("offline");
+    const sent:any[] = [];
+    hops.push({lost,receive,sent});
+    return { close(){}, send(m) {
+      sent.push(structuredClone(m));
+      if (m.method === "initialize") receive({id:m.id,result:{protocolVersion:1}});
+      if (m.method === "session/new" || m.method === "session/resume") receive({id:m.id,result:{sessionId:"s",configOptions:[]}});
+      if (m.method === "session/prompt") receive({local:"turn",anchor:7,params:{sessionId:"s"}});
+    }};
+  },m=>out.push(m),1,15000,10000,patience);
+  return { link, out, hops,
+    async begin() {
+      await link.start();
+      link.input({id:1,method:"initialize",params:{}});
+      link.input({id:2,method:"session/new",params:{cwd:"/test"}});
+      link.input({id:3,method:"session/prompt",params:{sessionId:"s",prompt:[{type:"text",text:"deploy once"}]}});
+    },
+    online(value:boolean) { up = value; },
+    prompts: () => hops.flatMap(h => h.sent).filter(m => m.method === "session/prompt"),
+    answers: () => out.filter(m => m.id === 3),
+    async until(done:()=>boolean) {
+      for (let i = 0; i < 500 && !done(); i++) await Bun.sleep(2);
+      expect(done()).toBe(true);
+    },
+  };
+}
+
+test("a recorded turn is checked and continued after a drop, without sending the message again", async () => {
+  const t = outage();
+  try {
+    await t.begin();
+    t.hops[0].lost();
+    expect(t.answers()).toHaveLength(0);
+    await t.until(() => t.prompts().length === 2);
+    expect(t.prompts()[1]).toMatchObject({id:3,params:{sessionId:"s",prompt:[{text:"/unii recover resume turn #7"}]}});
+    expect(JSON.stringify(t.hops[1].sent)).not.toContain("deploy once");
+    // The turn marker stays between the relay and the host.
+    expect(t.out.some(m => m.local)).toBe(false);
+    t.hops[1].receive({id:3,result:{stopReason:"end_turn"}});
+    expect(t.answers()).toEqual([{id:3,result:{stopReason:"end_turn"}}]);
+    t.hops[1].lost();
+    await t.until(() => t.hops.length === 3);
+    await Bun.sleep(10);
+    expect(t.prompts()).toHaveLength(2);
+  } finally { t.link.close(); }
+});
+
+test("Stop during an outage, or just before it, ends the turn for good", async () => {
+  for (const before of [true, false]) {
+    const t = outage();
+    try {
+      await t.begin();
+      t.online(false);
+      if (before) t.link.input({method:"session/cancel",params:{sessionId:"s"}});
+      t.hops[0].lost();
+      if (!before) t.link.input({method:"session/cancel",params:{sessionId:"s"}});
+      expect(t.answers()).toMatchObject([{result:{stopReason:"cancelled"}}]);
+      t.online(true);
+      await t.until(() => t.hops.length === 2);
+      await Bun.sleep(10);
+      expect(t.prompts()).toHaveLength(1);
+      expect(t.answers()).toHaveLength(1);
+    } finally { t.link.close(); }
+  }
+});
+
+test("a turn that keeps losing its link, or stays offline too long, reports it once", async () => {
+  const looping = outage();
+  try {
+    await looping.begin();
+    for (let i = 0; i < 4; i++) {
+      await looping.until(() => looping.prompts().length === i + 1);
+      looping.hops[i].lost();
+    }
+    expect(looping.answers()).toHaveLength(1);
+    expect(looping.answers()[0].error.message).toContain("/unii recover");
+    expect(looping.prompts()).toHaveLength(4);
+  } finally { looping.link.close(); }
+  const offline = outage(20);
+  try {
+    await offline.begin();
+    offline.online(false);
+    offline.hops[0].lost();
+    await offline.until(() => offline.answers().length === 1);
+    offline.online(true);
+    await offline.until(() => offline.hops.length === 2);
+    await Bun.sleep(10);
+    expect(offline.prompts()).toHaveLength(1);
+    expect(offline.answers()).toHaveLength(1);
+  } finally { offline.link.close(); }
+});

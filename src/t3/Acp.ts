@@ -136,6 +136,8 @@ export class Session {
   // Commands the model is waiting on, which a new user message can move to
   // the background. Older relays can't.
   movesJobs = false;
+  // The relay asks which request is running, to continue it after a drop.
+  announcesTurns = false;
   private foreground = new Map<string,string>();
   private moveJobs() {
     if (!this.foreground.size) return;
@@ -623,6 +625,8 @@ export class Session {
       await Disk.synced();
       this.save("running");
       if (this.cancelled) return {stopReason:"cancelled"};
+      if (this.announcesTurns && this.recovery.anchor !== undefined)
+        this.api.send({ local:"turn", anchor:this.recovery.anchor, params:{ sessionId:this.id } });
       this.ready!.resolve(true);
       await Chat.turn(chat);
       // A steer decoding an image as the model finishes still owns this
@@ -865,6 +869,7 @@ export class Provider {
       session.piBuilder = session.remote && session.clientTools && session.mac && p._meta?.uniiPiBuilder === true;
       session.jobEvents = session.backgroundCommands && p._meta?.uniiJobEvents === true;
       session.movesJobs = p._meta?.uniiMoveJobs === true;
+      session.announcesTurns = p._meta?.uniiTurns === true;
       if (session.remote && p._meta?.uniiHealth === true) {
         if (session.nativeVendors.length) session.nativeProbe = (picks,refresh) => this.operation(id, "health", {picks, refresh, native:true},
           AbortSignal.any([session.abort.signal, AbortSignal.timeout(9500)]));

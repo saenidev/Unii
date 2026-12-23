@@ -71,7 +71,7 @@ Run `/unii recall exports` to find the old decision and its replacement. If the 
 
 | Situation | How Unii responds |
 | --- | --- |
-| The connection drops after you send a command | [The client](../src/t3/Continuity.ts) restores session settings without automatically repeating work that may already have run. Use [`/unii recover`](using-unii.md#reconnect-and-recover) to inspect it. |
+| The connection drops after you send a command | [The client](../src/t3/Continuity.ts) restores session settings, then has the model check what already ran before it continues the turn. It never sends the message twice. Use [`/unii recover`](using-unii.md#reconnect-and-recover) to inspect it. |
 | A tool needs access to your machine | [The T3 client](../src/t3/ClientTools.ts) checks approval on the machine that runs the action. An “Allow once” reply applies only to that request in that turn. |
 | A disk flush fails during overlapping writes | [The storage layer](../src/shared/Disk.ts) reports the failure and keeps the affected files queued for retry. Each caller waits for the batch that covers its writes. |
 

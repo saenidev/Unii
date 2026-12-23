@@ -154,8 +154,15 @@ as it needs. During a turn, send `/unii status` for elapsed time, the last
 visible event, workspace request count and pending input. These observations
 cannot distinguish a silent model from ongoing inference. The relay probes
 the host every 15 seconds with a 10-second response limit independent of
-model activity. A failed probe closes the link and reconnects. Only setup
-and acknowledged configuration are restored.
+model activity. A failed probe closes the link and reconnects, restoring setup
+and acknowledged configuration.
+
+A turn interrupted by a lost connection continues by itself after the
+reconnect. The original message is never sent again. The model gets the
+same instruction as `/unii recover resume turn` and checks what already
+ran first. Stop works while the link is down. Unii gives up after 15
+minutes offline or three attempts at one message, and then
+`/unii recover` still works.
 
 Stop cancels the turn and records an interrupted checkpoint. A lost
 acknowledgement can mean an action already ran. Unii keeps the input

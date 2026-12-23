@@ -1,12 +1,18 @@
 // ACP owns a stable stdio connection. Its socket/SSH hop can come and go.
 // Only discovery and session configuration can be reconstructed. Work that
 // reached a lost connection may already have had an effect, so never replay it.
+// A turn the host recorded is recovered instead: the model checks what ran.
 import { createInterface } from "node:readline";
 
-type Frame = { jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: any; local?: string };
+type Frame = { anchor?: number; jsonrpc?: string; id?: string | number; method?: string; params?: any; result?: any; error?: any; local?: string };
 export type Channel = { send: (msg: Frame) => void; close: () => void };
 export type Dial = (receive: (msg: Frame) => void, lost: () => void) => Promise<Channel>;
 type Session = { params: any; settings: Record<string,string>; instructions?: string; runtime?: string; followJobs?:boolean; refused?: string };
+// anchor is the request the host recorded for this turn. Without it, another
+// interrupted turn of the session could be recovered in its place.
+type Sent = Frame & { tries?: number; stopped?: boolean };
+type Held = { request: Sent; since: number; timer: ReturnType<typeof setTimeout> };
+const maxTries = 3;
 // The host answered, and said no. The link works, so dialling again can't help.
 class Refused extends Error {}
 const settings = ["model", "thought_level", "speed", "harness"];
@@ -26,12 +32,13 @@ export class Continuity {
   private timer?: ReturnType<typeof setTimeout>;
   private initialize?: any;
   private sessions = new Map<string,Session>();
-  private sent = new Map<number|string,Frame>();
+  private sent = new Map<number|string,Sent>();
+  private held = new Map<number|string,Held>();
   private queue = new Map<number|string,{ message: Frame; timer: ReturnType<typeof setTimeout> }>();
   private internal = new Map<string,(frame?: Frame) => void>();
 
   constructor(private dial: Dial, private display: (msg: Frame) => void, private delay = 250,
-    private interval = 15000, private timeout = 10000) {}
+    private interval = 15000, private timeout = 10000, private patience = 15 * 60000) {}
 
   // Probe the account host, independently of model output or approvals.
   // initialize is read-only and also works during a rolling upgrade.
@@ -67,6 +74,11 @@ export class Continuity {
 
   private receive(frame: Frame) {
     this.last = Date.now();
+    if (frame.local === "turn") {
+      const turn = [...this.sent.values()].find(r => r.method === "session/prompt" && r.params.sessionId === frame.params?.sessionId);
+      if (turn && Number.isSafeInteger(frame.anchor)) turn.anchor = frame.anchor;
+      return;
+    }
     const { id, method, result, params } = frame;
     if (!method && typeof id === "string" && this.internal.has(id)) {
       this.internal.get(id)!(frame);
@@ -126,11 +138,49 @@ export class Continuity {
     for (const [id, request] of this.sent) {
       if (safe.has(request.method!) && this.failures < 2) this.enqueue(request);
       else if (safe.has(request.method!)) this.error(id, "Unii did not acknowledge session setup. Check the account host.");
+      else if (request.stopped) this.stopped(id);
+      else if (request.anchor !== undefined && (request.tries ?? 0) < maxTries) this.hold(id, request);
       else this.error(id, disconnected);
     }
     this.sent.clear();
     const ms = Math.min(10000, this.delay * 2 ** Math.min(this.failures++, 6));
     this.timer = setTimeout(() => void this.start(), ms);
+  }
+
+  private stopped(id: Frame["id"]) {
+    this.display({ jsonrpc:"2.0", id, result:{ stopReason:"cancelled" } });
+  }
+
+  private say(sessionId: string, text: string) {
+    this.display({ jsonrpc:"2.0", method:"session/update", params:{ sessionId, update:{
+      sessionUpdate:"agent_message_chunk", messageId:crypto.randomUUID(), content:{ type:"text", text } } } });
+  }
+
+  // T3's prompt stays open, so Stop still works while the link is down.
+  private hold(id: number|string, request: Sent) {
+    const timer = setTimeout(() => this.unhold(id) && this.error(id, disconnected), this.patience);
+    this.held.set(id, { request, since:Date.now(), timer });
+    this.say(request.params.sessionId, "Connection lost. This turn will continue when it returns.");
+  }
+
+  private unhold(id: number|string) {
+    clearTimeout(this.held.get(id)?.timer);
+    return this.held.delete(id);
+  }
+
+  private recover() {
+    for (const [id, { request, since }] of [...this.held]) {
+      this.unhold(id);
+      const sessionId = request.params.sessionId;
+      const session = this.sessions.get(sessionId);
+      // A timer can stall while the laptop sleeps.
+      if (!session || Date.now() - since > this.patience) { this.error(id, disconnected); continue; }
+      if (session.refused) { this.error(id, session.refused); continue; }
+      this.sent.set(id, { ...request, tries:(request.tries ?? 0) + 1 });
+      this.say(sessionId, "Connected again. Checking what already ran before continuing.");
+      this.channel!.send({ jsonrpc:"2.0", id, method:"session/prompt", params:{ sessionId,
+        prompt:[{ type:"text", text:"/unii recover resume turn #" + request.anchor }] } });
+    }
   }
 
   async start() {
@@ -191,6 +241,7 @@ export class Continuity {
   private drain(n: number) {
     if (this.closed || n !== this.next) return;
     this.ready = true;
+    try { this.recover(); } catch { return this.lost(n); }
     for (const [id, queued] of this.queue) {
       clearTimeout(queued.timer);
       this.queue.delete(id);
@@ -219,6 +270,10 @@ export class Continuity {
         clearTimeout(q.timer);
         this.error(id, "Cancelled before sending.");
       }
+      for (const [id, { request }] of [...this.held])
+        if (request.params.sessionId === sid && this.unhold(id)) this.stopped(id);
+      for (const request of this.sent.values())
+        if (request.method === "session/prompt" && request.params.sessionId === sid) request.stopped = true;
       if (msg.method === "session/close") this.sessions.delete(sid);
       if (!this.ready) {
         if (msg.id != null) this.display({ jsonrpc:"2.0", id:msg.id, result:{} });
@@ -270,6 +325,7 @@ export class Continuity {
     for (const done of this.internal.values()) done();
     for (const queued of this.queue.values()) clearTimeout(queued.timer);
     this.queue.clear();
+    for (const id of [...this.held.keys()]) this.unhold(id);
     this.sent.clear();
     this.sessions.clear();
     this.channel?.close();

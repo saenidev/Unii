@@ -645,3 +645,32 @@ test("memory tells a lost connection from a stop by the user", async () => {
   expect(lost).toContain("Connection to T3 Code lost");
   expect(lost).not.toContain("Cancelled from T3 Code.");
 });
+
+test("the relay can continue the exact turn a lost connection interrupted", async () => {
+  const frames: any[] = [], asked: string[] = [];
+  let finish = false;
+  AskAI.ask = (ask, on) => {
+    const [call, feed] = AskAI.tie(on, undefined, () => {}, () => feed.end({ ok:false, text:"stopped", left:[] }));
+    if (ask.liveSteering) asked.push(ask.blocks.at(-1)!.text);
+    if (finish) queueMicrotask(() => feed.end({ ok:true, text:"done", left:[] }));
+    return call;
+  };
+  const _meta = { uniiTurns:true };
+  const first = new Provider(m => { frames.push(m); });
+  const { sessionId } = await first.handle("session/new", { cwd, _meta }) as { sessionId: string };
+  const turn = first.handle("session/prompt", { sessionId, prompt:[{type:"text",text:"ship it"}] });
+  while (!first.sessions.get(sessionId)!.chat?.call) await Bun.sleep(2);
+  const { anchor } = frames.find(m => m.local === "turn");
+  await first.close();
+  expect(await turn).toEqual({ stopReason:"cancelled" });
+  finish = true;
+  const second = new Provider(m => { frames.push(m); });
+  try {
+    await second.handle("session/resume", { sessionId, cwd, _meta });
+    expect(await second.handle("session/prompt", { sessionId,
+      prompt:[{type:"text",text:"/unii recover resume turn #" + anchor}] })).toEqual({ stopReason:"end_turn" });
+    expect(asked.at(-1)).toContain("starts at #" + anchor);
+    // Another drop must lead back to the same request.
+    expect(frames.filter(m => m.local === "turn").map(m => m.anchor)).toEqual([anchor, anchor]);
+  } finally { await second.close(); }
+});

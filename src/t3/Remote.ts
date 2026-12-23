@@ -118,7 +118,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
       msg.params.mcpServers = mcpServers.map(({name}:{name:string}) => ({name}));
       msg.params._meta = {...msg.params._meta,uniiNativeV1:nativeVendors,uniiRemote:true,uniiClientTools:true,uniiMcpV2:true,uniiBackgroundCommands:backgroundCommands,
         uniiPiBuilder:process.platform==="darwin" && fs.existsSync("/opt/homebrew/bin/pi") &&
-          fs.existsSync(path.join(os.homedir(),".config/uniichat/pi-builder/models.json")),uniiJobEvents:true,uniiMoveJobs:true,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
+          fs.existsSync(path.join(os.homedir(),".config/uniichat/pi-builder/models.json")),uniiJobEvents:true,uniiMoveJobs:true,uniiTurns:!runner,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
     } else if (msg.method==="session/close") {
       const id = msg.params.sessionId;
       views.get(id)?.native?.close();
@@ -283,6 +283,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
       receive(msg);
       return;
     }
+    if (msg.local==="turn") return receive(msg);
     if (msg.local==="nativeClose") return views.get(msg.sessionId)?.native?.close();
     if (msg.local==="modelSteer") return steer.get(msg.id)?.(msg.say);
     if (msg.local==="cancel") return jobs.get(msg.id)?.abort();
