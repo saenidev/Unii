@@ -177,7 +177,7 @@ export async function command(s: Session, chat: LiveChat, { name, arg }: Command
         s.configChanged();
       } else if (arg && arg !== "status") throw Error("Use /unii events on, off or status.");
       return say("Automatic background follow-up " + (s.followJobs ? "on" : "off") +
-        ". Followed commands keep the turn open until they finish or you press Stop.");
+        ". The result of a followed command starts a new turn. Stop ends the command.");
     case "recover":
       if (/^resume turn(?: |$)/.test(arg)) return resumeTurn(chat, s, arg);
       return say(pretty(await harness(chat, name, arg, s)));

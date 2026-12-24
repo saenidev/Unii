@@ -46,7 +46,7 @@ function output(toolCallId: string, status: "in_progress" | "completed" | "faile
 // A command the model waits on, until `asked` moves it to the background. A
 // short one gets that many ms to end first.
 type Movable = { controller: AbortController; asked: Promise<number>; start: () => void; end: (out: Out) => void };
-const MOVED = "The user sent a message while this command was running, so it moved to the background. It has not finished, and its result will reach this turn automatically. Don't run it again or wait for it. Read the user's message and answer it now.";
+const MOVED = "The user sent a message while this command was running, so it moved to the background. It has not finished, and its result will reach you automatically. Don't run it again or wait for it. Read the user's message and answer it now.";
 
 // Keep the approved command, progress and terminal result on one ACP row.
 export async function workspaceJob(id: string, job: Job, signal: AbortSignal,

@@ -226,7 +226,7 @@ function kit(who: string, workspace = false, backgroundCommands = false, jobEven
     const schema = t.schema as { properties: object; required: string[] };
     if (t.name === "shell" && backgroundCommands) {
       return spec("shell", t.info + " In T3, for long jobs that should keep running after your reply, set background to a short activity label. Prefer this over nohup, launchctl or &. Run the actual command in the foreground with output attached. T3 displays progress and exit status. The tool returns on launch, not completion. Stop or closing the provider ends the job. Paths are relative to the project root." +
-        (jobEvents ? " Set wake:true with background for automatic follow-up on exit, including a one-shot event listener. The turn stays open and can receive corrections. Do not poll or relaunch it. Use wake:false to detach." : ""),
+        (jobEvents ? " Set wake:true with background for automatic follow-up on exit, including a one-shot event listener. End your turn when your other work is done: the result starts a new one. Do not poll or relaunch it. Use wake:false to detach." : ""),
         { ...DEVICE, ...schema.properties, ...(jobEvents ? {wake:{type:"boolean"}} : {}), background: { type: "string", minLength: 1, maxLength: 100 } }, ["device", ...schema.required]);
     }
     const info = t.info + (workspace ? " Paths are relative to the listed device's project root." :

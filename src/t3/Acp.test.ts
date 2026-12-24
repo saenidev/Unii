@@ -365,6 +365,121 @@ test("a followed job wakes its own open prompt exactly once and ignores stale co
   expect(calls[1]).not.toContain("sample output");
 });
 
+// A relay that can start turns, and a model that launches one followed command.
+async function resting(able = true) {
+  const meta = {uniiRemote:true,uniiClientTools:true,uniiBackgroundCommands:true,uniiJobEvents:true,uniiStartTurn:true};
+  const {sessionId} = await api.handle("session/new",{cwd,_meta:meta}) as {sessionId:string};
+  const calls:string[] = [];
+  let launch = true;
+  AskAI.ask = (ask,on) => {
+    const [call,feed] = AskAI.tie(on,undefined,()=>{},()=>{});
+    if (!ask.liveSteering) { feed.end({ok:true,text:"fixture",left:[]}); return call; }
+    calls.push(ask.blocks.at(-1)!.text);
+    void (async () => {
+      if (launch) {
+        launch = false;
+        await Tools.job(api.sessions.get(sessionId)!.chat!.tools,"t3",{name:"shell",input:{command:"sleep 999",background:"Long watch",wake:true},cwd:"main"},
+          new AbortController().signal,"job");
+      }
+      feed.on({$:"Entry",kind:"unii",text:"reply"});
+      feed.end({ok:true,text:"done",left:[]});
+    })();
+    return call;
+  };
+  const wakes = () => sent.filter(m=>m.op==="wake" && !m.input.check);
+  const answered = new Set<string>();
+  const relay = setInterval(() => {
+    for (const m of sent) if (m.local==="operation" && !answered.has(m.id)) {
+      answered.add(m.id);
+      void api.receive({local:"operationResult",id:m.id,value:m.op==="wake" ? able : {text:"started",fail:false,token:m.input.token}});
+    }
+  }, 1);
+  const say = (text:string) => api.sessions.get(sessionId)!.prompt([{type:"text",text}]);
+  const token = () => sent.find(m=>m.op==="clientJob").input.token as string;
+  const end = (text="sample output") => api.receive({local:"jobEvent",sessionId,token:token(),out:{text,fail:false}});
+  return {sessionId,meta,calls,wakes,say,token,end,stop:()=>clearInterval(relay)};
+}
+const until = async (ok:()=>boolean) => { for (let i=0;i<500 && !ok();i++) await Bun.sleep(2); expect(ok()).toBe(true); };
+
+test("a turn ends while its command runs, and the result starts one new turn", async () => {
+  const x = await resting();
+  try {
+    expect(await x.say("watch it")).toEqual({stopReason:"end_turn"});
+    expect(x.wakes()).toHaveLength(0);
+    await x.end();
+    await x.end();
+    await until(() => x.wakes().length > 0);
+    const {key,text} = x.wakes()[0].input;
+    expect(key).toBe(x.token());
+    expect(text).toBe("Background command finished: Long watch (job " + key.slice(0,8) + ")");
+    expect(await x.say(text)).toEqual({stopReason:"end_turn"});
+    expect(x.calls).toHaveLength(2);
+    expect(x.calls[1]).toContain("Review tool output #");
+    expect(x.calls[1]).not.toContain("sample output");
+    // A repeated notice has nothing left to report, so no model runs.
+    expect(await x.say(text)).toEqual({stopReason:"end_turn"});
+    expect(x.calls).toHaveLength(2);
+    expect(x.wakes()).toHaveLength(1);
+  } finally { x.stop(); }
+});
+
+test("a user message gets a finished result first, and the late notice does nothing", async () => {
+  const x = await resting();
+  try {
+    await x.say("watch it");
+    await x.end();
+    await until(() => x.wakes().length > 0);
+    await x.say("how is it going");
+    expect(x.calls[1]).toContain("Review tool output #");
+    expect(x.calls[1]).toContain("how is it going");
+    await x.say(x.wakes()[0].input.text);
+    expect(x.calls).toHaveLength(2);
+  } finally { x.stop(); }
+});
+
+test("Stop between turns drops a running command, and T3 without thread messages keeps the turn open", async () => {
+  const x = await resting();
+  try {
+    await x.say("watch it");
+    await api.handle("session/cancel",{sessionId:x.sessionId});
+    await x.end();
+    await Bun.sleep(20);
+    expect(x.wakes()).toHaveLength(0);
+    await x.say("next");
+    expect(x.calls[1]).not.toContain("Background command");
+  } finally { x.stop(); }
+  sent.length = 0;
+  const y = await resting(false);
+  try {
+    let over = false;
+    const turn = y.say("watch it").finally(() => { over = true; });
+    await until(() => y.calls.length === 1);
+    await Bun.sleep(50);
+    expect(over).toBe(false);
+    await y.end();
+    await turn;
+    expect(y.calls).toHaveLength(2);
+    expect(y.wakes()).toHaveLength(0);
+  } finally { y.stop(); }
+});
+
+test("a command lost with its connection is reported once after the session resumes", async () => {
+  const x = await resting();
+  try {
+    await x.say("watch it");
+    await api.sessions.get(x.sessionId)!.close("Connection lost.");
+    api.sessions.delete(x.sessionId);
+    await api.handle("session/resume",{sessionId:x.sessionId,cwd,_meta:{...x.meta,uniiResume:{settings:{}}}});
+    await until(() => x.wakes().length > 0);
+    const {text} = x.wakes()[0].input;
+    expect(text).toContain("Background command failed: Long watch");
+    await x.say(text);
+    expect(x.calls[1]).toContain("[T3] Background command failed. Review tool output #");
+    await x.say(text);
+    expect(x.calls).toHaveLength(2);
+  } finally { x.stop(); }
+});
+
 test("a message sent while a command runs moves it to the background and its result returns once", async () => {
   const {sessionId} = await api.handle("session/new",{cwd,_meta:{
     uniiRemote:true,uniiClientTools:true,uniiBackgroundCommands:true,uniiJobEvents:true,uniiMoveJobs:true,

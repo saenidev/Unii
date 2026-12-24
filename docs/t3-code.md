@@ -101,14 +101,19 @@ nohup or a detached shell after its launcher has finished.
 When a result needs attention, use a background command with `wake: true` on
 the managed relay. A one-shot event listener can use the same path as a
 build or test. The shell should exit when its event arrives. The command
-keeps its T3 approval and output row. Unii keeps the ACP prompt open,
-accepts corrections and delivers a reference to the redacted tool output
-once. The model can finish its current call while the command runs.
+keeps its T3 approval and output row. The turn ends when the model has
+nothing else to do, so T3 shows the thread as done and not as working. When
+the command ends, Unii sends its own thread a short message. That starts a
+turn with a reference to the redacted output, once. If you write first, your
+turn gets the result. On a T3 without thread messages, Unii keeps the turn
+open instead.
 
 `/unii events on` enables follow-up for subsequent background commands in
 this session. `/unii events status` shows the setting. The default is off.
 `/unii events off` restores the default. A command can explicitly choose
 `wake: false` to detach. Stop or loss of the relay ends tracked processes.
+After a lost connection, Unii reports the followed ones it ended. For a wait
+of many hours, use a system scheduler such as launchd.
 There is no persistent subscription after quitting T3.
 
 ## Steering in T3 Code (Unii)

@@ -22,6 +22,7 @@ import type { Agent } from "../models/Agent.ts";
 import { KEYS } from "../shared/Config.ts";
 import { voice } from "./Voice.ts";
 import { remoteSocket, shareStartup, uniiSsh } from "./UniiSsh.ts";
+import { isJobNotice } from "./RestedJobs.ts";
 import { ClientTools } from "./ClientTools.ts";
 import { emptyTotals, addTokens, type RecordUsage } from "../server/Usage.ts";
 import { observed, probe } from "../server/Health.ts";
@@ -118,7 +119,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
       msg.params.mcpServers = mcpServers.map(({name}:{name:string}) => ({name}));
       msg.params._meta = {...msg.params._meta,uniiNativeV1:nativeVendors,uniiRemote:true,uniiClientTools:true,uniiMcpV2:true,uniiBackgroundCommands:backgroundCommands,
         uniiPiBuilder:process.platform==="darwin" && fs.existsSync("/opt/homebrew/bin/pi") &&
-          fs.existsSync(path.join(os.homedir(),".config/uniichat/pi-builder/models.json")),uniiJobEvents:true,uniiMoveJobs:true,uniiTurns:!runner,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
+          fs.existsSync(path.join(os.homedir(),".config/uniichat/pi-builder/models.json")),uniiJobEvents:true,uniiMoveJobs:true,uniiStartTurn:true,uniiTurns:!runner,uniiHealth:true,uniiHome:os.homedir(),uniiMac:process.platform==="darwin"};
     } else if (msg.method==="session/close") {
       const id = msg.params.sessionId;
       views.get(id)?.native?.close();
@@ -163,6 +164,22 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
       case "clientMcp":
         if (!view.client) throw Error("No T3 permission channel for this session.");
         return view.client.run(op, input, signal);
+      case "wake": {
+        // A command the user approved has ended. Tell its own thread, and no
+        // other, so this needs no approval of its own.
+        const call = async (tool: string, args: object) => {
+          const out = await view.host.call("mcp_call", {server:"t3-code", tool, arguments:args}, signal);
+          if (out.fail) throw Error(tool + ": " + out.text.slice(0, 300));
+          return JSON.parse(out.text);
+        };
+        const own = await call("orchestrator_capabilities", {});
+        const able = typeof own.parentThreadId === "string" && own.features?.threadManagement === true;
+        if (input.check === true) return able;
+        if (!able || typeof input.key !== "string" || !isJobNotice(String(input.text))) throw Error("Can't start a turn in this thread.");
+        const sent = await call("t3_thread_send", {threadId:own.parentThreadId, message:input.text, mode:"queue", clientRequestId:input.key});
+        if (sent.threadId !== own.parentThreadId) throw Error("T3 did not accept the result.");
+        return true;
+      }
       case "job": {
         if (!["read","edit","write","shell"].includes(input.name)) throw Error("Unsupported operation");
         consume(sessionId,input.input);
