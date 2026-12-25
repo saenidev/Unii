@@ -142,7 +142,7 @@ Cloudflare signs you in and gives each app its own short-lived token.
 
 | Layer | What it does |
 | --- | --- |
-| Access | Lets only your email in, and lets you revoke an app |
+| Access | Lets only your email in, and checks that again each time an app renews its token |
 | Tunnel | Reaches the server without opening a port to the internet |
 | Unii | Checks the signature, app, issuer, expiry, email and host name of every request. Refuses to start if a setting is missing |
 
@@ -153,8 +153,8 @@ provider may keep what it reads. Connect only apps you trust with that.
 
 1. In Cloudflare Zero Trust, add a self-hosted application for the full host
    name, such as `memory.example.com`. Allow only your email. In the advanced
-   settings, turn on Managed OAuth, with 15-minute access tokens. Copy the
-   application's audience tag.
+   settings, turn on Managed OAuth and dynamic client registration, with
+   15-minute access tokens. Copy the application's audience tag.
 2. Create `~/.config/uniichat/memory-web.env` with mode 0600. Listen on
    loopback, or on the address your tunnel or proxy can reach.
 
@@ -172,7 +172,7 @@ provider may keep what it reads. Connect only apps you trust with that.
 
 The service log has one line per call: time, email, tool, result and
 duration. It never has the question or the answer. To cut every app off at
-once, stop the service. To cut off one, revoke its access in Cloudflare.
+once, stop the service or remove your email from the Access policy.
 
 ### Measuring connector performance
 
