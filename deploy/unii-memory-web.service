@@ -1,0 +1,26 @@
+# Read-only memory for apps in the cloud, behind Cloudflare Access.
+# Setup: docs/hosting.md, "Apps in the cloud".
+[Unit]
+Description=Unii read-only memory over HTTPS
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.unii
+Environment=HOME=%h
+EnvironmentFile=%h/.config/uniichat/memory-web.env
+ExecStart=%h/.local/bin/uniichat-memory --web
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=64
+
+[Install]
+WantedBy=default.target

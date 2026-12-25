@@ -31,6 +31,11 @@ export class Snapshot {
     return this.rules.apply(checked(Log.read(this.log, "main", id), id));
   }
 
+  // Some IDs are gaps, with no message to read.
+  kind(id: number): string | undefined {
+    return Log.read(this.log, "main", id)?.kind;
+  }
+
   status(writable: boolean) {
     const pendingRoots = Log.roots(this.count).filter(p => {
       const row = Log.read(this.log, "tree", Log.slot(p.l,p.i));

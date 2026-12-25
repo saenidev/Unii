@@ -64,6 +64,7 @@ Open **[127.0.0.1:8788](http://127.0.0.1:8788)** and enter your email. No mail i
 | --- | --- |
 | T3 Code | [Build and register the Mac provider](docs/t3-code.md#build-and-install-the-mac-client) |
 | Codex, Claude Code or another MCP client | [Connect to memory over stdio](docs/hosting.md#tool-surface). Leave out `--write` for read-only access. |
+| Claude, ChatGPT or another app in the cloud | [Serve read-only memory behind a sign-in](docs/hosting.md#apps-in-the-cloud) |
 | A private server | [Host one account](docs/hosting.md) and [back it up](docs/using-unii.md#protection-and-recovery-copies) |
 | Hermes | [Set Unii as the Hermes model](deploy/hermes/README.md) |
 | Your past conversations | [Import Claude or ChatGPT history](docs/t3-code.md#import) |

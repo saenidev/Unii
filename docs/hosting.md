@@ -88,7 +88,8 @@ Hermes turns enter the same account history as T3.
 | `uniichat_manage` | Apply a reversible memory edit through the account host with `--write` |
 
 The memory server runs over stdio. No additional network port or public
-OAuth endpoint is involved. It reads the account log indexes directly
+OAuth endpoint is involved, unless you set up [apps in the
+cloud](#apps-in-the-cloud). It reads the account log indexes directly
 without opening a turn, loading a model, or accessing shell tools. Exact
 note retries are deduplicated. One line per note, up to 480 UTF-8 bytes.
 Never store secrets. Summarization is automatic. There is no manual nap step.
@@ -130,6 +131,48 @@ Omit `--write` for query-only use. The VPS CLI also accepts a positional
 action such as `status`, `wake`, `brief topic`, `find words` or `zoom 12 4`. Run
 `bun scripts/verify-memory.ts <command> [args...]` for a read-only MCP round trip.
 Do not run note-writing fixtures against a real account.
+
+### Apps in the cloud
+
+An app that runs elsewhere, such as Claude or ChatGPT on the web, can't use
+SSH. It needs a public HTTPS address with an OAuth sign-in.
+`uniichat-memory --web` serves read-only memory for this, behind [Cloudflare
+Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/).
+Cloudflare signs you in and gives each app its own short-lived token.
+
+| Layer | What it does |
+| --- | --- |
+| Access | Lets only your email in, and lets you revoke an app |
+| Tunnel | Reaches the server without opening a port to the internet |
+| Unii | Checks the signature, app, issuer, expiry, email and host name of every request. Refuses to start if a setting is missing |
+
+A connected app can't add or edit memories. Raw tool calls and their output
+are left out, and text is checked for secrets again. Summaries can still
+mention what a tool did. The app can read the rest of your history, and its
+provider may keep what it reads. Connect only apps you trust with that.
+
+1. In Cloudflare Zero Trust, add a self-hosted application for the full host
+   name, such as `memory.example.com`. Allow only your email. In the advanced
+   settings, turn on Managed OAuth, with 15-minute access tokens. Copy the
+   application's audience tag.
+2. Create `~/.config/uniichat/memory-web.env` with mode 0600. Listen on
+   loopback, or on the address your tunnel or proxy can reach.
+
+       UNII_WEB_LISTEN=127.0.0.1
+       UNII_WEB_PORT=8793
+       UNII_WEB_HOST=memory.example.com
+       UNII_WEB_EMAILS=you@example.com
+       CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+       CF_ACCESS_AUD=<audience tag>
+
+3. Route the host name to that port through the tunnel. Keep the `Host` header.
+4. Install [the service](../deploy/unii-memory-web.service) and start it.
+5. In the app, add `https://memory.example.com/mcp` as a custom MCP connector
+   and sign in.
+
+The service log has one line per call: time, email, tool, result and
+duration. It never has the question or the answer. To cut every app off at
+once, stop the service. To cut off one, revoke its access in Cloudflare.
 
 ### Measuring connector performance
 
