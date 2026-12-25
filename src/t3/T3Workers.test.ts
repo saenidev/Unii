@@ -25,6 +25,9 @@ const destinations = [
   ["sonnet-5.6", "claudeAgent", "claude-sonnet-5-6", "effort"],
   ["fable-5.2", "claudeAgent", "claude-fable-5-2", "effort"],
   ["gemini-4-neon", "antigravity", "gemini-4-neon", "thought_level"],
+  ["gemini-4-carbon", "antigravity", "gemini-4-carbon", "thought_level"],
+  ["gemini-helium", "antigravity", "gemini-helium", "thought_level"],
+  ["gemini-4-hydrogen", "antigravity", "gemini-4-hydrogen", "thought_level"],
   ["opencode-go/deepseek-v4.1-flash", "opencode", "opencode-go/deepseek-v4.1-flash", "effort"],
   ["opencode-go/muse-ember-1.1", "opencode", "opencode-go/muse-ember-1.1", "effort"],
 ];
@@ -564,4 +567,119 @@ test("T3Workers.rpc parses >24 KiB JSON intact while model-facing Tools.call bou
   expect(direct.fail).toBe(false);
   expect(Buffer.byteLength(direct.text, "utf8")).toBeLessThanOrEqual(24576);
   expect(direct.text).toContain("omitted");
+});
+
+test("Orchestrator Antigravity workers spawn with empty options, including as the default parent model", async () => {
+  const x = await fixture("orchestrator-workers");
+  const origCall = x.s.host.call.bind(x.s.host);
+  x.s.host.call = async (name, args, signal) => {
+    if (name === "mcp_call" && args.server === "t3-code" && args.tool === "orchestrator_capabilities") {
+      return {
+        fail: false,
+        text: JSON.stringify({
+          parentThreadId: "orchestrator-workers",
+          runtimeMode: "full-access",
+          features: { appOwnedSubagents: true },
+          providers: [{
+            providerInstanceId: "antigravity",
+            canRunChildTask: true,
+            canRunCrossProviderChildTask: true,
+            models: [
+              { id: "gemini-pro-orchestrator-neon" },
+              { id: "gemini-pro-orchestrator" },
+            ],
+          }],
+        }),
+      };
+    }
+    return origCall(name, args, signal);
+  };
+  await x.s.api.handle("session/set_model", { sessionId: x.s.id, modelId: "gemini-pro-orchestrator-neon" });
+  expect((await x.use("spawn", { tasks: ["default child", { task: "carbon child", model: "gemini-pro-orchestrator" }] })).fail).toBe(false);
+  const targets = x.calls.filter((c) => c.tool === "delegate_task").map((c) => c.input.target);
+  expect(targets).toEqual([
+    { providerInstanceId: "antigravity", model: "gemini-pro-orchestrator-neon", options: {} },
+    { providerInstanceId: "antigravity", model: "gemini-pro-orchestrator", options: {} },
+  ]);
+});
+
+test("T3Workers refreshes a stale catalog once on miss and surfaces provider constraints", async () => {
+  const x = await fixture("stale-caps");
+  const origCall = x.s.host.call.bind(x.s.host);
+  let capsCalls = 0;
+  let signedIn = false;
+  x.s.host.call = async (name, args, signal) => {
+    if (name === "mcp_call" && args.server === "t3-code" && args.tool === "orchestrator_capabilities") {
+      capsCalls++;
+      return {
+        fail: false,
+        text: JSON.stringify({
+          parentThreadId: "stale-caps",
+          runtimeMode: "full-access",
+          features: { appOwnedSubagents: true },
+          providers: [{
+            providerInstanceId: "antigravity",
+            canRunChildTask: signedIn,
+            canRunCrossProviderChildTask: signedIn,
+            constraints: signedIn ? [] : ["Provider is not authenticated."],
+            models: signedIn ? [{ id: "gemini-4-hydrogen", options: [{ id: "thought_level", values: ["low", "medium", "high", "xhigh"] }] }] : [],
+          }],
+        }),
+      };
+    }
+    return origCall(name, args, signal);
+  };
+  // Prime cache while unauthenticated via first failed spawn (no extra refresh on uncached miss).
+  const first = await x.use("spawn", { tasks: [{ task: "one", model: "gemini-4-hydrogen", effort: "high" }] });
+  expect(first.fail).toBe(true);
+  expect(first.text).toContain("Provider is not authenticated.");
+  expect(capsCalls).toBe(1);
+  // Prime cache again, then simulate signing in mid-session: next spawn refreshes once and succeeds.
+  await x.use("list_agents", {});
+  expect(capsCalls).toBe(2);
+  signedIn = true;
+  const second = await x.use("spawn", { tasks: [{ task: "two", model: "gemini-4-hydrogen", effort: "high" }] });
+  expect(second.fail).toBe(false);
+  expect(capsCalls).toBe(3);
+  expect(x.calls.filter((c) => c.tool === "delegate_task").at(-1)?.input.target).toEqual({
+    providerInstanceId: "antigravity",
+    model: "gemini-4-hydrogen",
+    options: { thought_level: "high" },
+  });
+});
+
+test("T3Workers searches omitted models via orchestrator_capabilities", async () => {
+  const x = await fixture("omitted-caps");
+  const origCall = x.s.host.call.bind(x.s.host);
+  const searches: Array<string | undefined> = [];
+  x.s.host.call = async (name, args, signal) => {
+    if (name === "mcp_call" && args.server === "t3-code" && args.tool === "orchestrator_capabilities") {
+      searches.push(args.arguments?.search);
+      const found = args.arguments?.search === "gemini-4-carbon";
+      return {
+        fail: false,
+        text: JSON.stringify({
+          parentThreadId: "omitted-caps",
+          runtimeMode: "full-access",
+          features: { appOwnedSubagents: true },
+          providers: [{
+            providerInstanceId: "antigravity",
+            canRunChildTask: true,
+            canRunCrossProviderChildTask: true,
+            omittedModels: found ? 0 : 1,
+            models: found ? [{ id: "gemini-4-carbon", options: [{ id: "thought_level", values: ["low", "medium", "high"] }] }] : [],
+          }],
+        }),
+      };
+    }
+    return origCall(name, args, signal);
+  };
+  const spawned = await x.use("spawn", { tasks: [{ task: "check", model: "gemini-4-carbon", effort: "high" }] });
+  expect(spawned.fail).toBe(false);
+  expect(searches).toEqual([undefined, "gemini-4-carbon"]);
+  expect(x.calls.filter((c) => c.tool === "delegate_task").at(-1)?.input.target).toEqual({
+    providerInstanceId: "antigravity",
+    model: "gemini-4-carbon",
+    options: { thought_level: "high" },
+  });
 });

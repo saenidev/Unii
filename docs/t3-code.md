@@ -22,7 +22,7 @@ memory and conversation. Change it **between turns** in the menu, or with
 | --- | --- | --- |
 | Astra, Sol | Read-only Codex on the account host with Unii tools | Codex app-server in the project, workspace-write sandbox and local skills |
 | Opus, Sonnet, Fable | Mac relay to the Claude API proxy | Claude Code with explicit tools, no user settings and no saved Claude session |
-| Neon, Helium, Orchestrator (Neon) | Sandboxed CLI in a temporary directory on the Mac | Sandboxed CLI in the Mac project with default customizations disabled |
+| Neon, Carbon, Helium, Hydrogen, Orchestrator (Neon), Orchestrator (Carbon) | Sandboxed CLI in a temporary directory on the Mac | Sandboxed CLI in the Mac project with default customizations disabled |
 | DeepSeek V4.1 Flash, Muse Ember 1.1 | OpenCode ACP in an empty directory with only Unii MCP enabled | OpenCode ACP with native workspace tools and Unii MCP |
 
 A model whose CLI isn't on the Mac uses MCP only. Hermes, and Unii without
@@ -258,7 +258,7 @@ its separate opt-in.
 | --- | --- | --- |
 | ChatGPT | GPT-6.3 Astra, GPT-6.2 Sol | Existing Codex CLI login |
 | Claude | Opus 5.6, Sonnet 5.6, Fable 5.2 | Local Claude proxy |
-| Antigravity | Gemini 4 Neon, Gemini Helium, Orchestrator (Neon) | Existing agy login |
+| Antigravity | Gemini 4 Neon, Gemini 4 Carbon, Gemini Helium, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon) | Existing agy login |
 | OpenCode Go | DeepSeek V4.1 Flash, Muse Ember 1.1 | Existing OpenCode Go login on the Mac |
 
 The T3 profile defaults to Astra at Medium effort. In a hosted setup,
@@ -358,8 +358,10 @@ Use the name returned at launch in place of `<name>`. The default uses
 the parent model's native provider and the shared checkout. A worktree
 starts at the parent commit, excluding uncommitted changes. T3 manages
 its lifecycle. The picker labels for the command are `gpt-6.3-astra`,
-`gpt-6.2-sol`, `opus-5.6`, `sonnet-5.6`, `fable-5.2`, `gemini-4-neon`, `gemini-helium`,
-`opencode-go/deepseek-v4.1-flash` and `opencode-go/muse-ember-1.1`.
+`gpt-6.2-sol`, `opus-5.6`, `sonnet-5.6`, `fable-5.2`, `gemini-4-neon`, `gemini-4-carbon`,
+`gemini-helium`, `gemini-4-hydrogen`, `gemini-pro-orchestrator-neon`,
+`gemini-pro-orchestrator`, `opencode-go/deepseek-v4.1-flash` and
+`opencode-go/muse-ember-1.1`.
 Go workers need T3 to advertise the matching native OpenCode provider
 and model. An unavailable target returns an error. There is no automatic
 switch to a different model.

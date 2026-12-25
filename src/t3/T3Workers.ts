@@ -19,7 +19,11 @@ const routes = {
   "sonnet-5.6": ["claudeAgent", "claude-sonnet-5-6", "effort"],
   "fable-5.2": ["claudeAgent", "claude-fable-5-2", "effort"],
   "gemini-4-neon": ["antigravity", "gemini-4-neon", "thought_level"],
+  "gemini-4-carbon": ["antigravity", "gemini-4-carbon", "thought_level"],
   "gemini-helium": ["antigravity", "gemini-helium", "thought_level"],
+  "gemini-4-hydrogen": ["antigravity", "gemini-4-hydrogen", "thought_level"],
+  "gemini-pro-orchestrator-neon": ["antigravity", "gemini-pro-orchestrator-neon", "thought_level"],
+  "gemini-pro-orchestrator": ["antigravity", "gemini-pro-orchestrator", "thought_level"],
   "opencode-go/deepseek-v4.1-flash": ["opencode", "opencode-go/deepseek-v4.1-flash", "effort"],
   "opencode-go/muse-ember-1.1": ["opencode", "opencode-go/muse-ember-1.1", "effort"],
 } as const;
@@ -113,8 +117,17 @@ type Catalog = {
     providerInstanceId: string;
     canRunChildTask: boolean;
     canRunCrossProviderChildTask: boolean;
+    constraints?: string[];
+    omittedModels?: number;
     models: Array<{ id: string; options?: Array<{ id: string; values: string[] }> }>;
   }>;
+};
+type Target = {
+  providerInstanceId: string;
+  model: string;
+  options: Record<string, string>;
+  environmentId?: string;
+  projectId?: string;
 };
 type Request = {
   task: string;
@@ -339,16 +352,35 @@ export class T3Workers {
     }
   }
 
-  private target(req: Request, caps: Catalog) {
+  private async resolveTarget(req: Request, caps: Catalog, hadCache: boolean, signal: AbortSignal): Promise<Target> {
     const label = req.model ?? this.pick().model;
     if (!Object.hasOwn(routes, label)) throw Error("Unsupported worker model: " + label);
     const [instance, model, option] = routes[label as keyof typeof routes];
-    const provider = caps.providers.find((p) => p.providerInstanceId === instance);
-    const entry = provider?.models.find((m) => m.id === model);
+    let provider = caps.providers.find((p) => p.providerInstanceId === instance);
+    let entry = provider?.models.find((m) => m.id === model);
+    if (provider?.canRunChildTask && provider.canRunCrossProviderChildTask && !entry && (provider.omittedModels ?? 0) > 0) {
+      const searched = await this.rpc<Catalog>(
+        "orchestrator_capabilities",
+        { search: model, ...(req.environmentId ? { environmentId: req.environmentId } : {}) },
+        signal,
+      );
+      const match = searched.providers?.find((p) => p.providerInstanceId === instance);
+      if (match) {
+        provider = match;
+        entry = match.models.find((m) => m.id === model);
+      }
+    }
     if (!entry || !provider?.canRunChildTask || !provider.canRunCrossProviderChildTask) {
       if (req.environmentId) this.remoteCatalogs.delete(req.environmentId);
       else this.catalog = undefined;
-      throw Error("Native " + instance + " / " + model + " is unavailable in this T3 target.");
+      if (hadCache) {
+        const refreshed = req.environmentId
+          ? await this.remoteCapabilities(req.environmentId, signal)
+          : await this.capabilities(signal);
+        return this.resolveTarget(req, refreshed, false, signal);
+      }
+      const why = provider?.constraints?.length ? " (" + provider.constraints.join("; ") + ")" : "";
+      throw Error("Native " + instance + " / " + model + " is unavailable in this T3 target" + why + ".");
     }
     const levels = entry.options?.find((o) => o.id === option)?.values ?? [];
     const effort = req.effort ?? this.pick().effort;
@@ -363,6 +395,7 @@ export class T3Workers {
   }
 
   async spawn(args: any, signal: AbortSignal, key: string = crypto.randomUUID()): Promise<Out> {
+    const hadLocalCache = !!this.catalog;
     const caps = await this.capabilities(signal);
     if (!Array.isArray(args.tasks) || !args.tasks.length || args.tasks.length > 20)
       throw Error("Provide 1–20 tasks.");
@@ -370,14 +403,15 @@ export class T3Workers {
       const req: Request = { ...args, ...(typeof item === "string" ? { task: item } : item) };
       if (typeof req.task !== "string" || !req.task.trim()) throw Error("Each worker needs an assignment.");
       if (req.runtimeMode && !runtimeModes.includes(req.runtimeMode)) throw Error("Invalid worker runtimeMode.");
+      const hadCache = req.environmentId ? this.remoteCatalogs.has(req.environmentId) : hadLocalCache;
       const targetCaps = req.environmentId ? await this.remoteCapabilities(req.environmentId, signal) : caps;
-      const target = this.target(req, targetCaps);
+      const target = await this.resolveTarget(req, targetCaps, hadCache, signal);
       const isolation = req.isolation ?? "shared";
       if (!["shared", "worktree"].includes(isolation) || !roles.includes(req.role ?? "general"))
         throw Error("Invalid worker role or isolation.");
       const request = "unii-" + hash(key + ":" + i);
       return { req, target, isolation, request };
-    })) as Array<{ req: Request; target: ReturnType<T3Workers["target"]>; isolation: string; request: string }>;
+    })) as Array<{ req: Request; target: Target; isolation: string; request: string }>;
     const results = await Promise.allSettled(
       jobs.map(async ({ req, target, isolation, request }) => {
         const old = this.workers.find((w) => w.request === request);

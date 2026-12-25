@@ -51,9 +51,14 @@ test("AGY starts one sandboxed session, streams scoped updates and sends only th
   await expect(nativeAgy.run({ ...turn, server: "http://localhost/different" })).rejects.toThrow("configuration changed");
 });
 
-test("AGY selects Orchestrator and Helium exactly and refuses model or permission changes", async () => {
-  for (const [model, effort, modelId] of [["gemini-pro-orchestrator-neon", "medium", "gemini-pro-orchestrator-neon"],
-    ["gemini-helium", "high", "gemini-helium-high"]]) {
+test("AGY selects all Gemini models exactly and refuses model or permission changes", async () => {
+  for (const [model, effort, modelId] of [
+    ["gemini-4-carbon", "high", "gemini-4-carbon-high"],
+    ["gemini-helium", "high", "gemini-helium-high"],
+    ["gemini-4-hydrogen", "xhigh", "gemini-4-hydrogen-xhigh"],
+    ["gemini-pro-orchestrator-neon", "medium", "gemini-pro-orchestrator-neon"],
+    ["gemini-pro-orchestrator", "medium", "gemini-pro-orchestrator"],
+  ]) {
     const { turn, sent } = fixture(...start, chunk("ok"), end(4));
     await nativeAgy.run({ ...turn, model, effort });
     expect(sent[2].params.modelId).toBe(modelId);

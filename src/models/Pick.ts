@@ -61,8 +61,11 @@ const MODELS: Record<Vendor, Model[]> = {
   ],
   antigravity: [
     { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
+    { label: "gemini-4-carbon", id: "gemini-4-carbon", speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Gemini 4 Carbon" },
     { label: "gemini-helium", id: "gemini-helium", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini Helium" },
+    { label: "gemini-4-hydrogen", id: "gemini-4-hydrogen", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Hydrogen" },
     { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" },
+    { label: "gemini-pro-orchestrator", id: "gemini-pro-orchestrator", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Carbon)" },
   ],
 };
 
@@ -72,9 +75,9 @@ export function macModel(vendor: Vendor) {
   return vendor === "opencode-go" || vendor === "antigravity" || vendor === "claude-api";
 }
 
-// Orchestrator is a single ACP model, with no effort suffix.
+// Orchestrator models are single ACP models, with no effort suffix.
 export function antigravityId(id: string, effort: string) {
-  return id === "gemini-pro-orchestrator-neon" ? id : id + "-" + effort;
+  return id === "gemini-pro-orchestrator-neon" || id === "gemini-pro-orchestrator" ? id : id + "-" + effort;
 }
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];

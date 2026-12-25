@@ -30,6 +30,13 @@ test("health reports expiring quotas, missing models and missing login without r
   const other = assess({...gem,model:opus.label},opus,agy);
   expect(other.state).toBe("ready");
   expect(formatHealth([other])).toContain("95% left");
+  const agyReady = agyCatalog({command:{data:{groups:[{buckets:[
+    {id:"gemini-weekly",remaining_fraction:0.9},{id:"gemini-5h",remaining_fraction:0.8}]}]}}},
+    "gemini-4-carbon-high\tCarbon\ngemini-4-hydrogen-xhigh\tHydrogen\ngemini-pro-orchestrator\tOrchestrator (Carbon)");
+  for (const [model, effort] of [["gemini-4-carbon", "high"], ["gemini-4-hydrogen", "xhigh"], ["gemini-pro-orchestrator", "medium"]] as const) {
+    const pick: Pick = { vendor: "antigravity", model, effort, speed: "slow" };
+    expect(assess(pick, Pick.model(pick.vendor, pick.model)!, agyReady).state).toBe("ready");
+  }
 });
 
 test("usage separates measured tokens from unavailable counts and includes compaction in totals once", async () => {

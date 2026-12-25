@@ -26,7 +26,7 @@ import { isJobNotice } from "./RestedJobs.ts";
 import { ClientTools } from "./ClientTools.ts";
 import { emptyTotals, addTokens, type RecordUsage } from "../server/Usage.ts";
 import { observed, probe } from "../server/Health.ts";
-import { macModel, Pick } from "../models/Pick.ts";
+import { LABELS, macModel, Pick } from "../models/Pick.ts";
 import { serveStdio, type Channel } from "./Continuity.ts";
 
 const drivers = { codex:nativeCodex, antigravity:nativeAgy, "opencode-go":nativeOpenCode, "claude-api":nativeClaude };
@@ -153,7 +153,7 @@ async function channel(host: string, receive: (frame: any) => void, lost: () => 
     if (!view) throw Error("Unknown T3 client.");
     switch(op) {
       case "health": {
-        if (!Array.isArray(input.picks) || input.picks.length > 10 || input.picks.some((p: Pick) =>
+        if (!Array.isArray(input.picks) || input.picks.length > LABELS.length || input.picks.some((p: Pick) =>
           !(macModel(p.vendor) || (input.native === true && p.vendor === "codex" && nativeVendors.includes("codex"))) || !Pick.model(p.vendor, p.model))) throw Error("Invalid health query.");
         if (!input.picks.some((p: Pick) => p.vendor === "claude-api")) return probe(input.picks, {}, input.refresh === true);
         await prepareClaude(input.refresh === true);

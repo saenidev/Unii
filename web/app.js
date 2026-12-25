@@ -800,8 +800,11 @@ var MODELS = {
   ],
   antigravity: [
     { label: "gemini-4-neon", id: "gemini-4-neon", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Neon" },
+    { label: "gemini-4-carbon", id: "gemini-4-carbon", speeds: ["slow"], efforts: ["low", "medium", "high"], title: "Antigravity · Gemini 4 Carbon" },
     { label: "gemini-helium", id: "gemini-helium", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini Helium" },
-    { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" }
+    { label: "gemini-4-hydrogen", id: "gemini-4-hydrogen", speeds: ["slow"], efforts: ["low", "medium", "high", "xhigh"], title: "Antigravity · Gemini 4 Hydrogen" },
+    { label: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Neon)" },
+    { label: "gemini-pro-orchestrator", id: "gemini-pro-orchestrator", speeds: ["slow"], efforts: ["medium"], title: "Orchestrator (Carbon)" }
   ]
 };
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];

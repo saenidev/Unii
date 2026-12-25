@@ -342,11 +342,13 @@ test("history updates never slice a partial memory line", async () => {
     .toContain("<chat>\n0+4|summary");
 });
 
-test("Orchestrator Neon has no effort suffix", async () => {
-  const sent:any[] = [];
-  await antigravity(lines(...start,chunk("ok"),{id:4,result:{stopReason:"end_turn"}}),
-    async msg => { sent.push(msg); }, "/tmp", {...ask,model:"gemini-pro-orchestrator-neon"}, "test", () => {});
-  expect(sent[2].params.modelId).toBe("gemini-pro-orchestrator-neon");
+test("Orchestrator models have no effort suffix", async () => {
+  for (const model of ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"]) {
+    const sent:any[] = [];
+    await antigravity(lines(...start,chunk("ok"),{id:4,result:{stopReason:"end_turn"}}),
+      async msg => { sent.push(msg); }, "/tmp", {...ask,model}, "test", () => {});
+    expect(sent[2].params.modelId).toBe(model);
+  }
 });
 
 test("warm Codex omits static clientContext after turn 1 and resends after scope change or compaction", async () => {

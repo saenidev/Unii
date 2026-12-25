@@ -8,7 +8,7 @@ from providers.base import ProviderProfile
 HOME = Path.home()
 RELAY = HOME / ".local/bin/uniichat-hermes"
 MODELS = ("gpt-6.3-astra", "gpt-6.2-sol", "opus-5.6", "sonnet-5.6", "fable-5.2",
-          "gemini-4-neon", "gemini-helium")
+          "gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen")
 
 
 def relay_args():
@@ -44,7 +44,7 @@ class UniiProfile(ProviderProfile):
 
     def supported_reasoning_efforts(self, model):
         efforts = ("low", "medium", "high", "xhigh", "max")
-        return efforts[:{"gemini-4-neon": 4, "gemini-helium": 4}.get(model, 5)]
+        return efforts[:{"gemini-4-neon": 4, "gemini-4-carbon": 3, "gemini-helium": 4, "gemini-4-hydrogen": 4}.get(model, 5)]
 
     def build_api_kwargs_extras(self, *, reasoning_config=None, session_id=None, **_):
         return {}, {"unii_effort": (reasoning_config or {}).get("effort"),

@@ -556,7 +556,7 @@ test("a relay that can't move commands is never asked to", async () => {
 });
 
 test("all chat routes fence new side effects while a correction is pending and Stop releases them", async () => {
-  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.6","sonnet-5.6","fable-5.2","gemini-4-neon","gemini-helium","gemini-pro-orchestrator-neon"]) {
+  for (const modelId of ["gpt-6.3-astra","gpt-6.2-sol","opus-5.6","sonnet-5.6","fable-5.2","gemini-4-neon","gemini-4-carbon","gemini-helium","gemini-4-hydrogen","gemini-pro-orchestrator-neon","gemini-pro-orchestrator"]) {
     const s = await create();
     await api.handle("session/set_model",{sessionId:s.id,modelId});
     let pending = 0;
@@ -586,11 +586,16 @@ test("T3 lists model names without service prefixes and preserves route IDs", as
   for (const [id, name] of Object.entries({
     "gpt-6.3-astra": "GPT-6.3 Astra", "gpt-6.2-sol": "GPT-6.2 Sol",
     "opus-5.6": "Claude Opus 5.6", "sonnet-5.6": "Claude Sonnet 5.6", "fable-5.2": "Claude Fable 5.2",
-    "gemini-4-neon": "Gemini 4 Neon", "gemini-helium": "Gemini Helium", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+    "gemini-4-neon": "Gemini 4 Neon", "gemini-4-carbon": "Gemini 4 Carbon", "gemini-helium": "Gemini Helium",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-pro-orchestrator-neon": "Orchestrator (Neon)", "gemini-pro-orchestrator": "Orchestrator (Carbon)",
   })) {
     expect(names.get(id)).toBe(name);
     expect(setup.configOptions[0].options).toContainEqual({ value: id, name });
   }
+  const carbon = await api.handle("session/set_model", { sessionId: setup.sessionId, modelId: "gemini-4-carbon" }) as any;
+  expect(carbon.configOptions.find((o: any) => o.id === "thought_level")?.options.map((o: any) => o.value)).toEqual(["low", "medium", "high"]);
+  const orch = await api.handle("session/set_model", { sessionId: setup.sessionId, modelId: "gemini-pro-orchestrator" }) as any;
+  expect(orch.configOptions.find((o: any) => o.id === "thought_level")).toBeUndefined();
   // A retired label fails closed. It never selects its successor.
   for (const modelId of ["opus-5.5", "sonnet-5.5", "agy-opus-5.5"]) {
     expect(names.has(modelId)).toBe(false);
